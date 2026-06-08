@@ -46,6 +46,7 @@ impl Default for TokenBreakdown {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[allow(dead_code)]
 pub enum Confidence {
     High,
     Medium,
@@ -94,6 +95,7 @@ pub enum AppStatus {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct AppInfo {
     pub id: &'static str,
     pub display_name: &'static str,
