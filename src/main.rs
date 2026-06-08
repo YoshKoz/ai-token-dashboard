@@ -1,0 +1,68 @@
+use anyhow::Result;
+use clap::Parser;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+mod adapters;
+mod config;
+mod model;
+mod tui;
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "ai-token-dashboard",
+    about = "TUI dashboard for AI CLI token usage"
+)]
+struct Cli {
+    /// Path to config file (default: ~/.config/ai-token-dashboard/config.toml)
+    #[arg(short, long)]
+    config: Option<PathBuf>,
+
+    /// Collect once, print table to stdout, and exit
+    #[arg(long)]
+    once: bool,
+
+    /// Print table on each refresh cycle without launching TUI
+    #[arg(long)]
+    no_tui: bool,
+
+    /// Log level (error, warn, info, debug, trace)
+    #[arg(long, default_value = "warn")]
+    log_level: String,
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| cli.log_level.parse().unwrap_or_default()),
+        )
+        .init();
+
+    let config = config::load(cli.config.as_deref())?;
+    let registry = Arc::new(adapters::Registry::new());
+
+    if cli.once {
+        let (infos, eur_rate) = tokio::join!(
+            registry.collect_all(&config),
+            adapters::exchange_rate::eur_per_usd()
+        );
+        tui::ui::render_once_stdout(&infos, eur_rate);
+        return Ok(());
+    }
+
+    if cli.no_tui {
+        let eur_rate = adapters::exchange_rate::eur_per_usd().await;
+        loop {
+            let infos = registry.collect_all(&config).await;
+            tui::ui::render_once_stdout(&infos, eur_rate);
+            println!();
+            tokio::time::sleep(std::time::Duration::from_secs(config.refresh_seconds)).await;
+        }
+    }
+
+    tui::run(config, registry).await
+}

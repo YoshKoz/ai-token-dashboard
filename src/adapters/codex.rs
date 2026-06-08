@@ -1,0 +1,490 @@
+use anyhow::{Context, Result};
+use async_trait::async_trait;
+use chrono::{DateTime, Datelike, Local, NaiveTime, TimeZone, Utc};
+use dirs::home_dir;
+use regex::Regex;
+use rusqlite::{Connection, OpenFlags};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use crate::adapters::Adapter;
+use crate::config::AppConfig;
+use crate::model::{AppInfo, AppStatus, Confidence, TokenBreakdown, UtilizationWindow};
+
+// In-process cache for /status scrape results
+static STATUS_CACHE: Mutex<
+    Option<(
+        Instant,
+        Option<UtilizationWindow>,
+        Option<UtilizationWindow>,
+    )>,
+> = Mutex::new(None);
+const STATUS_CACHE_TTL: Duration = Duration::from_secs(300); // 5 min
+const STATUS_FILE_CACHE_TTL: Duration = Duration::from_secs(300);
+
+pub struct CodexAdapter;
+
+#[async_trait]
+impl Adapter for CodexAdapter {
+    fn id(&self) -> &'static str {
+        "codex"
+    }
+
+    async fn collect(&self, cfg: &AppConfig) -> Result<AppInfo> {
+        let binary = which::which("codex")
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned());
+
+        let version = binary.as_ref().and_then(|b| detect_version(b));
+
+        let db_path = find_db_path();
+
+        // Fetch live rate-limit utilization from /status scrape
+        let (session_util, week_util) = fetch_status_util().await;
+
+        // Fall back to SQLite thread token counts
+        let (today, month) = if let Some(ref db) = db_path {
+            let local_now = Local::now();
+            let today_start_ms = Local
+                .with_ymd_and_hms(
+                    local_now.year(),
+                    local_now.month(),
+                    local_now.day(),
+                    0,
+                    0,
+                    0,
+                )
+                .single()
+                .map(|dt| dt.timestamp_millis())
+                .unwrap_or_else(|| Utc::now().timestamp_millis());
+            let month_start_ms = Local
+                .with_ymd_and_hms(local_now.year(), local_now.month(), 1, 0, 0, 0)
+                .single()
+                .map(|dt| dt.timestamp_millis())
+                .unwrap_or_else(|| Utc::now().timestamp_millis());
+            let db = db.clone();
+            tokio::task::spawn_blocking(move || query_tokens(&db, today_start_ms, month_start_ms))
+                .await
+                .context("spawn_blocking panicked")?
+                .unwrap_or_default()
+        } else {
+            (TokenBreakdown::default(), TokenBreakdown::default())
+        };
+
+        let source = db_path
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| "state_5.sqlite not found".to_string());
+
+        let mut all_utils = vec![];
+        if let Some(ref s) = session_util {
+            all_utils.push(s.clone());
+        }
+        if let Some(ref w) = week_util {
+            all_utils.push(w.clone());
+        }
+
+        let confidence = if session_util.is_some() {
+            Confidence::High
+        } else if !today.is_empty() {
+            Confidence::Medium
+        } else {
+            Confidence::Unknown
+        };
+
+        // Apply manual overrides if present
+        let mut today_final = if today.is_empty() { None } else { Some(today) };
+        let mut month_final = if month.is_empty() { None } else { Some(month) };
+
+        if let Some(manual_today) = cfg.manual_today_tokens {
+            today_final = Some(TokenBreakdown {
+                input: manual_today,
+                output: 0,
+                cache_creation: 0,
+                cache_read: 0,
+                cost_usd: 0.0,
+                cost_exact: false,
+            });
+        }
+        if let Some(manual_month) = cfg.manual_month_tokens {
+            month_final = Some(TokenBreakdown {
+                input: manual_month,
+                output: 0,
+                cache_creation: 0,
+                cache_read: 0,
+                cost_usd: 0.0,
+                cost_exact: false,
+            });
+        }
+
+        let status = if binary.is_some() || db_path.is_some() {
+            AppStatus::Active {
+                today: today_final,
+                month: month_final,
+                session_util,
+                week_util,
+                all_utils,
+                source,
+                confidence,
+            }
+        } else {
+            AppStatus::NotInstalled
+        };
+
+        Ok(AppInfo {
+            id: "codex",
+            display_name: "Codex CLI",
+            binary_path: binary,
+            version,
+            hourly_limit: cfg.hourly_limit_tokens,
+            daily_limit: cfg.daily_limit_tokens,
+            weekly_limit: cfg.weekly_limit_tokens,
+            monthly_limit: cfg.monthly_limit_tokens,
+            status,
+            status_message: String::new(),
+            plan: read_cached_plan(),
+            last_updated: Utc::now(),
+        })
+    }
+}
+
+// ── /status scraping ──────────────────────────────────────────────────────────
+
+async fn fetch_status_util() -> (Option<UtilizationWindow>, Option<UtilizationWindow>) {
+    // 1. In-process cache
+    {
+        let g = STATUS_CACHE.lock().unwrap();
+        if let Some((at, ref s, ref w)) = *g {
+            if at.elapsed() < STATUS_CACHE_TTL {
+                return (s.clone(), w.clone());
+            }
+        }
+    }
+
+    // 2. File cache
+    if let Some(pair) = read_status_file_cache() {
+        *STATUS_CACHE.lock().unwrap() = Some((Instant::now(), pair.0.clone(), pair.1.clone()));
+        return pair;
+    }
+
+    // 3. Scrape live from codex /status
+    let result = match scrape_codex_status().await {
+        Ok(triple) => triple,
+        Err(e) => {
+            tracing::debug!("codex /status scrape failed: {}", e);
+            (None, None, None)
+        }
+    };
+
+    if result.0.is_some() || result.1.is_some() {
+        write_status_file_cache(&result.0, &result.1, result.2.clone());
+    }
+    *STATUS_CACHE.lock().unwrap() = Some((Instant::now(), result.0.clone(), result.1.clone()));
+    (result.0, result.1)
+}
+
+async fn scrape_codex_status() -> Result<(
+    Option<UtilizationWindow>,
+    Option<UtilizationWindow>,
+    Option<String>,
+)> {
+    // Need tmux to drive the interactive TUI
+    which::which("tmux").context("tmux not found")?;
+
+    let session = format!("ai-dash-codex-{}", std::process::id());
+
+    // Start codex in a detached tmux session
+    tokio::process::Command::new("tmux")
+        .args([
+            "new-session",
+            "-d",
+            "-s",
+            &session,
+            "-x",
+            "100",
+            "-y",
+            "40",
+            "codex",
+        ])
+        .output()
+        .await
+        .context("tmux new-session failed")?;
+
+    let result = scrape_with_timeout(&session).await;
+
+    // Always clean up
+    let _ = tokio::process::Command::new("tmux")
+        .args(["kill-session", "-t", &session])
+        .output()
+        .await;
+
+    result
+}
+
+async fn scrape_with_timeout(
+    session: &str,
+) -> Result<(
+    Option<UtilizationWindow>,
+    Option<UtilizationWindow>,
+    Option<String>,
+)> {
+    // Wait for codex to be fully ready, dismissing the update prompt if it appears
+    let prompt_ready = tokio::time::timeout(Duration::from_secs(25), async {
+        loop {
+            let out = tmux_capture(session).await;
+            // Dismiss "Update available" prompt by pressing 2 (Skip)
+            if out.contains("Update available") && out.contains("Skip") {
+                let _ = tokio::process::Command::new("tmux")
+                    .args(["send-keys", "-t", session, "2", "Enter"])
+                    .output()
+                    .await;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                continue;
+            }
+            // Ready when main prompt is visible (any model name)
+            if out.contains("% left") || out.contains("/model to change") {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await;
+
+    if prompt_ready.is_err() {
+        anyhow::bail!("codex startup timeout");
+    }
+
+    // Settle to ensure the prompt input is accepting commands
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    // Two separate send-keys calls — combining text + Enter in one call doesn't trigger the modal
+    let _ = tokio::process::Command::new("tmux")
+        .args(["send-keys", "-t", session, "/status"])
+        .output()
+        .await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let _ = tokio::process::Command::new("tmux")
+        .args(["send-keys", "-t", session, "Enter"])
+        .output()
+        .await;
+
+    // Wait for the rate-limit lines to appear (look for ASCII text, not Unicode bars)
+    let status_output = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let out = tmux_capture(session).await;
+            if out.contains("% left") && out.contains("resets") {
+                return out;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("timeout waiting for /status output"))?;
+
+    parse_status_output(&status_output).map(|(s, w)| (s, w, parse_account_plan(&status_output)))
+}
+
+async fn tmux_capture(session: &str) -> String {
+    tokio::process::Command::new("tmux")
+        .args(["capture-pane", "-t", session, "-p"])
+        .output()
+        .await
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default()
+}
+
+/// Parse /status output for rate limit windows.
+///
+/// Input example:
+///   "5h limit:   [████████████████████] 99% left (resets 21:12)"
+///   "Weekly limit: [█████████████████░░░] 84% left (resets 09:12 on 7 Jun)"
+fn parse_status_output(
+    text: &str,
+) -> Result<(Option<UtilizationWindow>, Option<UtilizationWindow>)> {
+    let re_5h = Regex::new(r"5h limit.*?(\d+)% left.*?resets (\d{1,2}:\d{2})\)").unwrap();
+    let re_weekly =
+        Regex::new(r"Weekly limit.*?(\d+)% left.*?resets (\d{1,2}:\d{2}) on (\d{1,2} \w+)")
+            .unwrap();
+
+    let session = re_5h.captures(text).and_then(|c| {
+        let pct_left: f64 = c.get(1)?.as_str().parse().ok()?;
+        let utilization = 100.0 - pct_left; // convert "% left" → "% used"
+        let resets_at = parse_time_today(c.get(2)?.as_str())?;
+        Some(UtilizationWindow {
+            utilization,
+            resets_at,
+            label: "5h".to_string(),
+        })
+    });
+
+    let week = re_weekly.captures(text).and_then(|c| {
+        let pct_left: f64 = c.get(1)?.as_str().parse().ok()?;
+        let utilization = 100.0 - pct_left;
+        let resets_at = parse_date_time(c.get(2)?.as_str(), c.get(3)?.as_str())?;
+        Some(UtilizationWindow {
+            utilization,
+            resets_at,
+            label: "7d".to_string(),
+        })
+    });
+
+    Ok((session, week))
+}
+
+/// Parse "Account: user@example.com (Plus)" → "Plus"
+fn parse_account_plan(text: &str) -> Option<String> {
+    let re = Regex::new(r"Account:.*\(([^)]+)\)").unwrap();
+    re.captures(text)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().to_string())
+}
+
+/// Parse "21:12" as today (or tomorrow if already past) in local time → UTC.
+fn parse_time_today(s: &str) -> Option<DateTime<Utc>> {
+    let t: NaiveTime = NaiveTime::parse_from_str(s, "%H:%M").ok()?;
+    let local_now = Local::now();
+    let naive = local_now.date_naive().and_time(t);
+    let local_dt = Local.from_local_datetime(&naive).single()?;
+    let utc = local_dt.with_timezone(&Utc);
+    if utc <= Utc::now() {
+        // Already past today — must be tomorrow
+        let tomorrow = local_now.date_naive().succ_opt()?.and_time(t);
+        Some(
+            Local
+                .from_local_datetime(&tomorrow)
+                .single()?
+                .with_timezone(&Utc),
+        )
+    } else {
+        Some(utc)
+    }
+}
+
+/// Parse "09:12 on 7 Jun" → DateTime<Utc> (current year assumed).
+fn parse_date_time(time_str: &str, date_str: &str) -> Option<DateTime<Utc>> {
+    // Validate time parses before building the full string
+    NaiveTime::parse_from_str(time_str, "%H:%M").ok()?;
+    // date_str like "7 Jun"
+    let year = Local::now().year();
+    let full = format!("{} {} {}", date_str, year, time_str);
+    let naive = chrono::NaiveDateTime::parse_from_str(&full, "%d %b %Y %H:%M").ok()?;
+    let local_dt = Local.from_local_datetime(&naive).single()?;
+    Some(local_dt.with_timezone(&Utc))
+}
+
+// ── File cache ────────────────────────────────────────────────────────────────
+
+fn status_cache_path() -> Option<PathBuf> {
+    dirs::cache_dir().map(|d| d.join("ai-token-dashboard").join("codex_status.json"))
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StatusCacheEntry {
+    fetched_at_secs: u64,
+    session: Option<UtilizationWindow>,
+    week: Option<UtilizationWindow>,
+    #[serde(default)]
+    plan: Option<String>,
+}
+
+fn read_status_file_cache() -> Option<(Option<UtilizationWindow>, Option<UtilizationWindow>)> {
+    let content = std::fs::read_to_string(status_cache_path()?).ok()?;
+    let entry: StatusCacheEntry = serde_json::from_str(&content).ok()?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if now.saturating_sub(entry.fetched_at_secs) > STATUS_FILE_CACHE_TTL.as_secs() {
+        return None;
+    }
+    Some((entry.session, entry.week))
+}
+
+pub fn read_cached_plan() -> Option<String> {
+    let content = std::fs::read_to_string(status_cache_path()?).ok()?;
+    let entry: StatusCacheEntry = serde_json::from_str(&content).ok()?;
+    entry.plan
+}
+
+fn write_status_file_cache(
+    session: &Option<UtilizationWindow>,
+    week: &Option<UtilizationWindow>,
+    plan: Option<String>,
+) {
+    let Some(path) = status_cache_path() else {
+        return;
+    };
+    if let Some(p) = path.parent() {
+        let _ = std::fs::create_dir_all(p);
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let entry = StatusCacheEntry {
+        fetched_at_secs: now,
+        session: session.clone(),
+        week: week.clone(),
+        plan,
+    };
+    if let Ok(json) = serde_json::to_string(&entry) {
+        let _ = std::fs::write(&path, json);
+    }
+}
+
+// ── SQLite fallback ───────────────────────────────────────────────────────────
+
+fn find_db_path() -> Option<PathBuf> {
+    let p = home_dir()?.join(".codex").join("state_5.sqlite");
+    p.exists().then_some(p)
+}
+
+fn query_tokens(
+    db_path: &PathBuf,
+    today_start_ms: i64,
+    month_start_ms: i64,
+) -> Result<(TokenBreakdown, TokenBreakdown)> {
+    let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .with_context(|| format!("opening {}", db_path.display()))?;
+    conn.pragma_update(None, "query_only", "true")?;
+
+    // COALESCE: created_at_ms may be NULL on older threads; fall back to created_at (seconds) * 1000
+    let mut stmt = conn.prepare(
+        "SELECT tokens_used, COALESCE(created_at_ms, created_at * 1000) AS ts \
+         FROM threads WHERE COALESCE(created_at_ms, created_at * 1000) >= ? AND tokens_used > 0",
+    )?;
+
+    let mut today = TokenBreakdown::default();
+    let mut month = TokenBreakdown::default();
+
+    for row in stmt.query_map([month_start_ms], |r| {
+        Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)?))
+    })? {
+        let (tokens, ts) = row?;
+        let bd = TokenBreakdown {
+            input: tokens,
+            output: 0,
+            cache_creation: 0,
+            cache_read: 0,
+            cost_usd: 0.0,
+            cost_exact: false,
+        };
+        if ts >= today_start_ms {
+            today.add(&bd);
+        }
+        month.add(&bd);
+    }
+    Ok((today, month))
+}
+
+fn detect_version(binary: &str) -> Option<String> {
+    let out = std::process::Command::new(binary)
+        .arg("--version")
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .next()
+        .map(|l| l.trim().to_string())
+}
