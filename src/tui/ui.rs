@@ -1,0 +1,751 @@
+use ratatui::{
+    layout::{Alignment, Constraint, Direction, Layout, Rect},
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, BorderType, Borders, Cell, Clear, Paragraph, Row, Table, TableState},
+    Frame,
+};
+
+use crate::model::{fmt_tokens, progress_bar, AppInfo, AppStatus, Confidence};
+use chrono::{Local, Utc};
+
+use super::App;
+
+const BAR_WIDTH: usize = 10;
+
+fn util_color(pct: f64) -> Color {
+    if pct >= 100.0 {
+        Color::Red
+    } else if pct >= 80.0 {
+        Color::Yellow
+    } else {
+        Color::Green
+    }
+}
+
+pub fn render(f: &mut Frame, app: &App) {
+    let area = f.area();
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(3),
+            Constraint::Min(0),
+            Constraint::Length(2),
+            Constraint::Length(3),
+        ])
+        .split(area);
+
+    render_header(f, chunks[0]);
+    render_table(f, chunks[1], app);
+    render_detail(f, chunks[2], app);
+    render_footer(f, chunks[3], app);
+
+    if app.show_help {
+        render_help(f, area);
+    }
+}
+
+fn render_header(f: &mut Frame, area: Rect) {
+    let now = Local::now().format("%Y-%m-%d %H:%M:%S");
+    let title = format!(" ⬡ AI Token Dashboard  ·  {} ", now);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(Color::Cyan));
+    let para = Paragraph::new(title)
+        .block(block)
+        .alignment(Alignment::Center)
+        .style(
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        );
+    f.render_widget(para, area);
+}
+
+fn render_table(f: &mut Frame, area: Rect, app: &App) {
+    let header_cells = ["Tool", "Quota", "Tokens/mo", "Cost", "Plan", "Resets"]
+        .iter()
+        .map(|h| {
+            Cell::from(*h).style(
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+            )
+        });
+    let header = Row::new(header_cells).height(1).bottom_margin(1);
+
+    let rows: Vec<Row> = app
+        .infos
+        .iter()
+        .enumerate()
+        .map(|(i, info)| build_row(info, i == app.selected, app.eur_per_usd))
+        .collect();
+
+    let widths = [
+        Constraint::Length(14),
+        Constraint::Min(22),
+        Constraint::Length(12),
+        Constraint::Length(8),
+        Constraint::Length(13),
+        Constraint::Length(12),
+    ];
+
+    let table = Table::new(rows, widths)
+        .header(header)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .border_style(Style::default().fg(Color::DarkGray))
+                .title(Span::styled(
+                    " Tools ",
+                    Style::default().fg(Color::White).add_modifier(Modifier::BOLD),
+                )),
+        )
+        .row_highlight_style(
+            Style::default()
+                .bg(Color::DarkGray)
+                .add_modifier(Modifier::BOLD),
+        );
+
+    let mut state = TableState::default();
+    state.select(Some(app.selected));
+    f.render_stateful_widget(table, area, &mut state);
+}
+
+/// Returns (cell, row_height).
+fn quota_cell_for(info: &AppInfo) -> (Cell<'static>, u16) {
+    match &info.status {
+        AppStatus::Active {
+            today,
+            month,
+            session_util,
+            week_util,
+            all_utils,
+            ..
+        } => {
+            if !all_utils.is_empty() {
+                multi_quota_cell(all_utils)
+            } else {
+                match (session_util.as_ref(), week_util.as_ref()) {
+                    (Some(session), Some(week)) => dual_quota_cell(session, week),
+                    (Some(u), None) | (None, Some(u)) => (quota_bar_cell(u.utilization, &u.label), 1),
+                    (None, None) => match info.pct_weekly() {
+                        Some(ratio) => {
+                            let bar = progress_bar(ratio, BAR_WIDTH);
+                            let pct = ratio * 100.0;
+                            let text = format!("{} {:3.0}% mo", bar, pct);
+                            (
+                                Cell::from(text).style(Style::default().fg(util_color(pct))),
+                                1,
+                            )
+                        }
+                        None => {
+                            let text = usage_text(today.as_ref(), month.as_ref());
+                            (
+                                Cell::from(text).style(Style::default().fg(Color::DarkGray)),
+                                1,
+                            )
+                        }
+                    },
+                }
+            }
+        }
+        AppStatus::QuotaExhausted { .. } => (
+            Cell::from("█ EXHAUSTED")
+                .style(Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)),
+            1,
+        ),
+        AppStatus::InstalledNoSource => (
+            Cell::from("─ no data").style(Style::default().fg(Color::DarkGray)),
+            1,
+        ),
+        AppStatus::NotInstalled => (
+            Cell::from("✗ not installed").style(Style::default().fg(Color::Red)),
+            1,
+        ),
+        AppStatus::Unsupported => (
+            Cell::from("? unsupported").style(Style::default().fg(Color::DarkGray)),
+            1,
+        ),
+    }
+}
+
+fn build_row(info: &AppInfo, _selected: bool, eur_per_usd: f64) -> Row<'static> {
+    let name_cell = Cell::from(info.display_name).style(Style::default().fg(Color::White));
+    let dash = || Cell::from("─").style(Style::default().fg(Color::DarkGray));
+
+    let (quota_cell, height) = quota_cell_for(info);
+
+    match &info.status {
+        AppStatus::Active { today, month, .. } => {
+            let tokens_cell = match month.as_ref().map(|m| m.total()) {
+                Some(t) if t > 0 => {
+                    Cell::from(fmt_tokens(t)).style(Style::default().fg(Color::White))
+                }
+                _ => dash(),
+            };
+
+            let cost_cell = cost_eur_cell(month.as_ref(), eur_per_usd);
+
+            let plan_cell = match &info.plan {
+                Some(p) => Cell::from(p.clone()).style(Style::default().fg(Color::Cyan)),
+                None => dash(),
+            };
+
+            // Show the most imminent reset across all windows
+            let resets_at = if let AppStatus::Active {
+                session_util,
+                week_util,
+                all_utils,
+                ..
+            } = &info.status
+            {
+                all_utils
+                    .iter()
+                    .map(|u| u.resets_at)
+                    .chain(session_util.as_ref().map(|u| u.resets_at))
+                    .chain(week_util.as_ref().map(|u| u.resets_at))
+                    .min()
+            } else {
+                None
+            };
+
+            let reset_cell = match resets_at {
+                Some(t) => Cell::from(format_reset(Some(&t)))
+                    .style(Style::default().fg(Color::DarkGray)),
+                None => {
+                    // Check for today token data even without quota reset
+                    let has_tokens = today.as_ref().map(|t| !t.is_empty()).unwrap_or(false)
+                        || month.as_ref().map(|m| !m.is_empty()).unwrap_or(false);
+                    if has_tokens {
+                        dash()
+                    } else {
+                        dash()
+                    }
+                }
+            };
+
+            Row::new(vec![
+                name_cell,
+                quota_cell,
+                tokens_cell,
+                cost_cell,
+                plan_cell,
+                reset_cell,
+            ])
+            .height(height)
+        }
+        AppStatus::QuotaExhausted { reset_at, .. } => {
+            let reset_cell = Cell::from(format_reset(reset_at.as_ref()))
+                .style(Style::default().fg(Color::Red));
+            Row::new(vec![
+                name_cell,
+                quota_cell,
+                dash(),
+                dash(),
+                dash(),
+                reset_cell,
+            ])
+            .height(height)
+        }
+        _ => Row::new(vec![name_cell, quota_cell, dash(), dash(), dash(), dash()]).height(height),
+    }
+}
+
+fn quota_bar_cell(utilization: f64, window_label: &str) -> Cell<'static> {
+    let ratio = (utilization / 100.0).clamp(0.0, 1.0);
+    let bar = progress_bar(ratio, BAR_WIDTH);
+    let text = format!("{} {:3.0}% {}", bar, utilization, window_label);
+    Cell::from(text).style(Style::default().fg(util_color(utilization)))
+}
+
+fn dual_quota_cell(
+    session: &crate::model::UtilizationWindow,
+    week: &crate::model::UtilizationWindow,
+) -> (Cell<'static>, u16) {
+    let bar1 = progress_bar((session.utilization / 100.0).clamp(0.0, 1.0), BAR_WIDTH);
+    let bar2 = progress_bar((week.utilization / 100.0).clamp(0.0, 1.0), BAR_WIDTH);
+    let line1 = format!("{} {:3.0}% {}", bar1, session.utilization, session.label);
+    let line2 = format!("{} {:3.0}% {}", bar2, week.utilization, week.label);
+    let text = format!("{}\n{}", line1, line2);
+    let max_util = session.utilization.max(week.utilization);
+    (
+        Cell::from(text).style(Style::default().fg(util_color(max_util))),
+        2,
+    )
+}
+
+fn multi_quota_cell(utils: &[crate::model::UtilizationWindow]) -> (Cell<'static>, u16) {
+    if utils.is_empty() {
+        return (
+            Cell::from("─").style(Style::default().fg(Color::DarkGray)),
+            1,
+        );
+    }
+    let capped = utils.iter().take(3).collect::<Vec<_>>();
+    let height = capped.len() as u16;
+    let text = capped
+        .iter()
+        .map(|u| {
+            let bar = progress_bar((u.utilization / 100.0).clamp(0.0, 1.0), BAR_WIDTH);
+            format!("{} {:3.0}% {}", bar, u.utilization, u.label)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let max_util = utils.iter().map(|u| u.utilization).fold(0.0, f64::max);
+    (
+        Cell::from(text).style(Style::default().fg(util_color(max_util))),
+        height,
+    )
+}
+
+fn cost_eur_cell(month: Option<&crate::model::TokenBreakdown>, eur_per_usd: f64) -> Cell<'static> {
+    match month {
+        Some(m) if m.cost_usd > 0.0 => {
+            let eur = m.cost_usd * eur_per_usd;
+            let prefix = if m.cost_exact { "€" } else { "~€" };
+            let text = if eur >= 1.0 {
+                format!("{}{:.2}", prefix, eur)
+            } else {
+                format!("{}{:.3}", prefix, eur)
+            };
+            let color = if eur >= 10.0 {
+                Color::Red
+            } else if eur >= 3.0 {
+                Color::Yellow
+            } else {
+                Color::Green
+            };
+            Cell::from(text).style(Style::default().fg(color))
+        }
+        Some(m) if m.total() > 0 => Cell::from("sub").style(Style::default().fg(Color::Cyan)),
+        _ => Cell::from("─").style(Style::default().fg(Color::DarkGray)),
+    }
+}
+
+fn format_reset(reset_at: Option<&chrono::DateTime<Utc>>) -> String {
+    match reset_at {
+        None => "─".to_string(),
+        Some(t) => {
+            let now = Utc::now();
+            if *t <= now {
+                return "soon".to_string();
+            }
+            let remaining = *t - now;
+            let total_secs = remaining.num_seconds();
+            let h = total_secs / 3600;
+            let m = (total_secs % 3600) / 60;
+            let s = total_secs % 60;
+            if h >= 24 {
+                format!("in {}h", h)
+            } else if h > 0 {
+                format!("in {}h{}m", h, m)
+            } else if m > 0 {
+                format!("in {}m{}s", m, s)
+            } else {
+                format!("in {}s", s)
+            }
+        }
+    }
+}
+
+fn render_detail(f: &mut Frame, area: Rect, app: &App) {
+    let info = app.infos.get(app.selected);
+    let text = match info {
+        None => Line::from(""),
+        Some(i) => {
+            let mut spans = vec![Span::styled(
+                i.display_name,
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            )];
+            if let Some(v) = &i.version {
+                spans.push(Span::styled(
+                    format!("  v{}", v),
+                    Style::default().fg(Color::DarkGray),
+                ));
+            }
+            if let Some(p) = &i.binary_path {
+                spans.push(Span::styled(
+                    format!("  {}", p),
+                    Style::default().fg(Color::DarkGray),
+                ));
+            }
+            let src = match &i.status {
+                AppStatus::Active { source, .. } => Some(source.as_str()),
+                AppStatus::QuotaExhausted { source, .. } => Some(source.as_str()),
+                _ => None,
+            };
+            if let Some(s) = src {
+                spans.push(Span::styled(
+                    format!("  src:{}", s),
+                    Style::default().fg(Color::DarkGray),
+                ));
+            }
+
+            if let AppStatus::Active {
+                today,
+                month,
+                all_utils,
+                confidence,
+                ..
+            } = &i.status
+            {
+                if let Some(t) = today {
+                    spans.push(Span::styled(
+                        format!("  today:{}", fmt_tokens(t.total())),
+                        Style::default().fg(Color::White),
+                    ));
+                }
+                if let Some(m) = month {
+                    spans.push(Span::styled(
+                        format!("  mo:{}", fmt_tokens(m.total())),
+                        Style::default().fg(Color::White),
+                    ));
+                }
+                for u in all_utils {
+                    let color = if u.utilization >= 100.0 {
+                        Color::Red
+                    } else if u.utilization >= 80.0 {
+                        Color::Yellow
+                    } else {
+                        Color::DarkGray
+                    };
+                    spans.push(Span::styled(
+                        format!(
+                            "  {}:{:.0}% →{}",
+                            u.label,
+                            u.utilization,
+                            format_reset(Some(&u.resets_at))
+                        ),
+                        Style::default().fg(color),
+                    ));
+                }
+                match confidence {
+                    Confidence::Low | Confidence::Unknown => {
+                        spans.push(Span::styled(
+                            "  ~approx",
+                            Style::default().fg(Color::Yellow),
+                        ));
+                    }
+                    Confidence::Medium => {
+                        spans.push(Span::styled("  ~est", Style::default().fg(Color::DarkGray)));
+                    }
+                    Confidence::High => {}
+                }
+            }
+
+            if !i.status_message.is_empty() {
+                spans.push(Span::styled(
+                    format!("  · {}", i.status_message),
+                    Style::default().fg(Color::DarkGray),
+                ));
+            }
+            let updated = i.last_updated.with_timezone(&Local).format("%H:%M:%S");
+            spans.push(Span::styled(
+                format!("  ↻{}", updated),
+                Style::default().fg(Color::DarkGray),
+            ));
+            Line::from(spans)
+        }
+    };
+    let para = Paragraph::new(text)
+        .block(Block::default().borders(Borders::NONE))
+        .style(Style::default());
+    f.render_widget(para, area);
+}
+
+const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+fn render_footer(f: &mut Frame, area: Rect, app: &App) {
+    let refresh = format!("auto:{}s", app.refresh_seconds);
+    let eur = if app.eur_per_usd > 0.0 {
+        format!("  €/$ {:.4}", app.eur_per_usd)
+    } else {
+        String::new()
+    };
+    let status = if app.refreshing {
+        let frame = SPINNER_FRAMES[app.spinner_frame % SPINNER_FRAMES.len()];
+        Span::styled(
+            format!("  {} refreshing…", frame),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        )
+    } else {
+        Span::styled(
+            format!(
+                "  ↻{}",
+                app.last_refresh.with_timezone(&Local).format("%H:%M:%S")
+            ),
+            Style::default().fg(Color::DarkGray),
+        )
+    };
+
+    let key = |s: &'static str| Span::styled(s, Style::default().fg(Color::Yellow));
+    let sep = || Span::styled("  ", Style::default());
+
+    let text = Line::from(vec![
+        key(" q"),
+        Span::raw(" quit"),
+        sep(),
+        key("r"),
+        Span::raw(" refresh"),
+        sep(),
+        key("↑↓/jk"),
+        Span::raw(" select"),
+        sep(),
+        key("?"),
+        Span::raw(" help"),
+        sep(),
+        Span::styled(refresh, Style::default().fg(Color::DarkGray)),
+        Span::styled(eur, Style::default().fg(Color::DarkGray)),
+        status,
+    ]);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(Color::DarkGray));
+    let para = Paragraph::new(text).block(block);
+    f.render_widget(para, area);
+}
+
+fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
+    let popup_layout = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Percentage((100 - percent_y) / 2),
+            Constraint::Percentage(percent_y),
+            Constraint::Percentage((100 - percent_y) / 2),
+        ])
+        .split(r);
+
+    Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage((100 - percent_x) / 2),
+            Constraint::Percentage(percent_x),
+            Constraint::Percentage((100 - percent_x) / 2),
+        ])
+        .split(popup_layout[1])[1]
+}
+
+fn render_help(f: &mut Frame, area: Rect) {
+    let popup = centered_rect(50, 55, area);
+    f.render_widget(Clear, popup);
+    let lines = vec![
+        Line::from(vec![
+            Span::styled(
+                "Key",
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("          Action"),
+        ]),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("q / Ctrl+C", Style::default().fg(Color::Yellow)),
+            Span::raw("    quit"),
+        ]),
+        Line::from(vec![
+            Span::styled("r / R", Style::default().fg(Color::Yellow)),
+            Span::raw("         force refresh"),
+        ]),
+        Line::from(vec![
+            Span::styled("↑ / k", Style::default().fg(Color::Yellow)),
+            Span::raw("         select previous"),
+        ]),
+        Line::from(vec![
+            Span::styled("↓ / j", Style::default().fg(Color::Yellow)),
+            Span::raw("         select next"),
+        ]),
+        Line::from(vec![
+            Span::styled("? / h", Style::default().fg(Color::Yellow)),
+            Span::raw("         toggle this help"),
+        ]),
+        Line::from(""),
+        Line::from(vec![Span::styled(
+            "Detail bar",
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        )]),
+        Line::from("  today / mo tokens, quota windows,"),
+        Line::from("  confidence, source, last refresh"),
+        Line::from(""),
+        Line::from(vec![Span::styled(
+            "Colors",
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        )]),
+        Line::from(vec![
+            Span::styled("  green ", Style::default().fg(Color::Green)),
+            Span::raw("< 80%   "),
+            Span::styled("yellow ", Style::default().fg(Color::Yellow)),
+            Span::raw("≥ 80%   "),
+            Span::styled("red ", Style::default().fg(Color::Red)),
+            Span::raw("≥ 100%"),
+        ]),
+    ];
+    let para = Paragraph::new(lines)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .title(Span::styled(
+                    " Help  ? to close ",
+                    Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+                ))
+                .border_style(Style::default().fg(Color::Yellow)),
+        )
+        .style(Style::default().fg(Color::White));
+    f.render_widget(para, popup);
+}
+
+pub fn render_once_stdout(infos: &[AppInfo], eur_per_usd: f64) {
+    println!(
+        "{:<16} {:<24} {:<12} {:<8} {:<14} {}",
+        "Tool", "Quota", "Tokens/mo", "Cost", "Plan", "Resets"
+    );
+    println!("{}", "─".repeat(92));
+
+    for info in infos {
+        match &info.status {
+            AppStatus::Active {
+                today,
+                month,
+                session_util,
+                week_util,
+                all_utils,
+                ..
+            } => {
+                let resets_at = all_utils
+                    .iter()
+                    .map(|u| u.resets_at)
+                    .chain(session_util.as_ref().map(|u| u.resets_at))
+                    .chain(week_util.as_ref().map(|u| u.resets_at))
+                    .min();
+
+                let quota = if !all_utils.is_empty() {
+                    all_utils
+                        .iter()
+                        .take(2)
+                        .map(|u| {
+                            let bar = progress_bar((u.utilization / 100.0).clamp(0.0, 1.0), 8);
+                            format!("{} {:3.0}% {}", bar, u.utilization, u.label)
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" / ")
+                } else {
+                    let q = quota_text(session_util.as_ref(), week_util.as_ref());
+                    if q == "─" {
+                        usage_text(today.as_ref(), month.as_ref())
+                    } else {
+                        q
+                    }
+                };
+
+                let tokens = match month.as_ref().map(|m| m.total()) {
+                    Some(t) if t > 0 => fmt_tokens(t),
+                    _ => "─".to_string(),
+                };
+
+                let cost = match month.as_ref() {
+                    Some(m) if m.cost_usd > 0.0 => {
+                        let eur = m.cost_usd * eur_per_usd;
+                        let prefix = if m.cost_exact { "€" } else { "~€" };
+                        if eur >= 1.0 {
+                            format!("{}{:.2}", prefix, eur)
+                        } else {
+                            format!("{}{:.3}", prefix, eur)
+                        }
+                    }
+                    Some(m) if m.total() > 0 => "sub".to_string(),
+                    _ => "─".to_string(),
+                };
+
+                let plan = info.plan.as_deref().unwrap_or("─");
+                let resets = format_reset(resets_at.as_ref());
+
+                println!(
+                    "{:<16} {:<28} {:<12} {:<8} {:<14} {}",
+                    info.display_name, quota, tokens, cost, plan, resets
+                );
+            }
+            AppStatus::QuotaExhausted { reset_at, .. } => {
+                println!(
+                    "{:<16} {:<28} {:<12} {:<8} {:<14} {}",
+                    info.display_name,
+                    "█ EXHAUSTED",
+                    "─",
+                    "─",
+                    "─",
+                    format_reset(reset_at.as_ref())
+                );
+            }
+            AppStatus::InstalledNoSource => {
+                println!("{:<16} ─ no data", info.display_name);
+            }
+            AppStatus::NotInstalled => {
+                println!("{:<16} ✗ not installed", info.display_name);
+            }
+            AppStatus::Unsupported => {
+                println!("{:<16} ? unsupported", info.display_name);
+            }
+        }
+    }
+}
+
+fn quota_text(
+    session_util: Option<&crate::model::UtilizationWindow>,
+    week_util: Option<&crate::model::UtilizationWindow>,
+) -> String {
+    match (session_util, week_util) {
+        (Some(session), Some(week)) => {
+            let b1 = progress_bar((session.utilization / 100.0).clamp(0.0, 1.0), 8);
+            let b2 = progress_bar((week.utilization / 100.0).clamp(0.0, 1.0), 8);
+            format!(
+                "{} {:3.0}% {} / {} {:3.0}% {}",
+                b1, session.utilization, session.label, b2, week.utilization, week.label
+            )
+        }
+        (Some(u), None) | (None, Some(u)) => {
+            let bar = progress_bar((u.utilization / 100.0).clamp(0.0, 1.0), BAR_WIDTH);
+            format!("{} {:3.0}% {}", bar, u.utilization, u.label)
+        }
+        (None, None) => "─".to_string(),
+    }
+}
+
+fn usage_text(
+    today: Option<&crate::model::TokenBreakdown>,
+    month: Option<&crate::model::TokenBreakdown>,
+) -> String {
+    if let Some(t) = today.and_then(|t| {
+        let n = t.total();
+        if n > 0 {
+            Some(n)
+        } else {
+            None
+        }
+    }) {
+        format!("today:{}", fmt_tokens(t))
+    } else if let Some(m) = month.and_then(|m| {
+        let n = m.total();
+        if n > 0 {
+            Some(n)
+        } else {
+            None
+        }
+    }) {
+        format!("mo:{}", fmt_tokens(m))
+    } else {
+        "─".to_string()
+    }
+}
