@@ -15,6 +15,7 @@ use crate::model::AppInfo;
 
 pub mod events;
 pub mod ui;
+use ui::ColorTheme;
 
 pub struct App {
     pub infos: Vec<AppInfo>,
@@ -25,6 +26,7 @@ pub struct App {
     pub refreshing: bool,
     pub spinner_frame: usize,
     pub show_help: bool,
+    pub theme_index: usize,
 }
 
 impl App {
@@ -38,6 +40,7 @@ impl App {
             refreshing: false,
             spinner_frame: 0,
             show_help: false,
+            theme_index: 0,
         }
     }
 
@@ -45,6 +48,10 @@ impl App {
         if !self.infos.is_empty() {
             self.selected = (self.selected + 1) % self.infos.len();
         }
+    }
+
+    fn theme(&self) -> &'static ColorTheme {
+        &ColorTheme::ALL[self.theme_index % ColorTheme::ALL.len()]
     }
 
     fn select_prev(&mut self) {
@@ -136,6 +143,9 @@ async fn event_loop(
             Some(events::AppEvent::SelectNext) => app.select_next(),
             Some(events::AppEvent::SelectPrev) => app.select_prev(),
             Some(events::AppEvent::ToggleHelp) => app.show_help = !app.show_help,
+            Some(events::AppEvent::CycleTheme) => {
+                app.theme_index = (app.theme_index + 1) % ColorTheme::ALL.len();
+            }
             Some(events::AppEvent::Resize(_, _)) | None => {}
             Some(events::AppEvent::Tick) => {
                 if app.refreshing {
