@@ -13,6 +13,46 @@ use super::App;
 
 const BAR_WIDTH: usize = 10;
 
+pub struct ColorTheme {
+    pub name: &'static str,
+    pub highlight_bg: Color,
+    pub dim: Color,
+    pub dim_selected: Color,
+}
+
+impl ColorTheme {
+    pub const ALL: &'static [ColorTheme] = &[
+        ColorTheme {
+            name: "Default",
+            highlight_bg: Color::DarkGray,
+            dim: Color::DarkGray,
+            dim_selected: Color::White,
+        },
+        ColorTheme {
+            name: "Ocean",
+            highlight_bg: Color::Blue,
+            dim: Color::Gray,
+            dim_selected: Color::White,
+        },
+        ColorTheme {
+            name: "Forest",
+            highlight_bg: Color::Green,
+            dim: Color::Gray,
+            dim_selected: Color::White,
+        },
+        ColorTheme {
+            name: "Sunset",
+            highlight_bg: Color::Magenta,
+            dim: Color::Gray,
+            dim_selected: Color::White,
+        },
+    ];
+
+    pub fn dim_fg(&self, selected: bool) -> Color {
+        if selected { self.dim_selected } else { self.dim }
+    }
+}
+
 fn util_color(pct: f64) -> Color {
     if pct >= 100.0 {
         Color::Red
@@ -25,6 +65,7 @@ fn util_color(pct: f64) -> Color {
 
 pub fn render(f: &mut Frame, app: &App) {
     let area = f.area();
+    let theme = app.theme();
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -37,9 +78,9 @@ pub fn render(f: &mut Frame, app: &App) {
         .split(area);
 
     render_header(f, chunks[0]);
-    render_table(f, chunks[1], app);
-    render_detail(f, chunks[2], app);
-    render_footer(f, chunks[3], app);
+    render_table(f, chunks[1], app, theme);
+    render_detail(f, chunks[2], app, theme);
+    render_footer(f, chunks[3], app, theme);
 
     if app.show_help {
         render_help(f, area);
@@ -64,7 +105,7 @@ fn render_header(f: &mut Frame, area: Rect) {
     f.render_widget(para, area);
 }
 
-fn render_table(f: &mut Frame, area: Rect, app: &App) {
+fn render_table(f: &mut Frame, area: Rect, app: &App, theme: &ColorTheme) {
     let header_cells = ["Tool", "Quota", "Tokens/mo", "Cost", "Plan", "Resets"]
         .iter()
         .map(|h| {
@@ -80,7 +121,7 @@ fn render_table(f: &mut Frame, area: Rect, app: &App) {
         .infos
         .iter()
         .enumerate()
-        .map(|(i, info)| build_row(info, i == app.selected, app.eur_per_usd))
+        .map(|(i, info)| build_row(info, i == app.selected, app.eur_per_usd, theme))
         .collect();
 
     let widths = [
@@ -106,7 +147,7 @@ fn render_table(f: &mut Frame, area: Rect, app: &App) {
         )
         .row_highlight_style(
             Style::default()
-                .bg(Color::DarkGray)
+                .bg(theme.highlight_bg)
                 .add_modifier(Modifier::BOLD),
         );
 
@@ -116,7 +157,7 @@ fn render_table(f: &mut Frame, area: Rect, app: &App) {
 }
 
 /// Returns (cell, row_height).
-fn quota_cell_for(info: &AppInfo) -> (Cell<'static>, u16) {
+fn quota_cell_for(info: &AppInfo, theme: &ColorTheme, selected: bool) -> (Cell<'static>, u16) {
     match &info.status {
         AppStatus::Active {
             today,
@@ -145,7 +186,7 @@ fn quota_cell_for(info: &AppInfo) -> (Cell<'static>, u16) {
                         None => {
                             let text = usage_text(today.as_ref(), month.as_ref());
                             (
-                                Cell::from(text).style(Style::default().fg(Color::DarkGray)),
+                                Cell::from(text).style(Style::default().fg(theme.dim_fg(selected))),
                                 1,
                             )
                         }
@@ -159,7 +200,7 @@ fn quota_cell_for(info: &AppInfo) -> (Cell<'static>, u16) {
             1,
         ),
         AppStatus::InstalledNoSource => (
-            Cell::from("─ no data").style(Style::default().fg(Color::DarkGray)),
+            Cell::from("─ no data").style(Style::default().fg(theme.dim_fg(selected))),
             1,
         ),
         AppStatus::NotInstalled => (
@@ -167,17 +208,17 @@ fn quota_cell_for(info: &AppInfo) -> (Cell<'static>, u16) {
             1,
         ),
         AppStatus::Unsupported => (
-            Cell::from("? unsupported").style(Style::default().fg(Color::DarkGray)),
+            Cell::from("? unsupported").style(Style::default().fg(theme.dim_fg(selected))),
             1,
         ),
     }
 }
 
-fn build_row(info: &AppInfo, _selected: bool, eur_per_usd: f64) -> Row<'static> {
+fn build_row(info: &AppInfo, selected: bool, eur_per_usd: f64, theme: &ColorTheme) -> Row<'static> {
     let name_cell = Cell::from(info.display_name).style(Style::default().fg(Color::White));
-    let dash = || Cell::from("─").style(Style::default().fg(Color::DarkGray));
+    let dash = || Cell::from("─").style(Style::default().fg(theme.dim_fg(selected)));
 
-    let (quota_cell, height) = quota_cell_for(info);
+    let (quota_cell, height) = quota_cell_for(info, theme, selected);
 
     match &info.status {
         AppStatus::Active { today, month, .. } => {
@@ -215,7 +256,7 @@ fn build_row(info: &AppInfo, _selected: bool, eur_per_usd: f64) -> Row<'static> 
 
             let reset_cell = match resets_at {
                 Some(t) => Cell::from(format_reset(Some(&t)))
-                    .style(Style::default().fg(Color::DarkGray)),
+                    .style(Style::default().fg(theme.dim_fg(selected))),
                 None => {
                     // Check for today token data even without quota reset
                     let has_tokens = today.as_ref().map(|t| !t.is_empty()).unwrap_or(false)
@@ -352,7 +393,7 @@ fn format_reset(reset_at: Option<&chrono::DateTime<Utc>>) -> String {
     }
 }
 
-fn render_detail(f: &mut Frame, area: Rect, app: &App) {
+fn render_detail(f: &mut Frame, area: Rect, app: &App, theme: &ColorTheme) {
     let info = app.infos.get(app.selected);
     let text = match info {
         None => Line::from(""),
@@ -366,13 +407,13 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App) {
             if let Some(v) = &i.version {
                 spans.push(Span::styled(
                     format!("  v{}", v),
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(theme.dim),
                 ));
             }
             if let Some(p) = &i.binary_path {
                 spans.push(Span::styled(
                     format!("  {}", p),
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(theme.dim),
                 ));
             }
             let src = match &i.status {
@@ -383,7 +424,7 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App) {
             if let Some(s) = src {
                 spans.push(Span::styled(
                     format!("  src:{}", s),
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(theme.dim),
                 ));
             }
 
@@ -433,7 +474,7 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App) {
                         ));
                     }
                     Confidence::Medium => {
-                        spans.push(Span::styled("  ~est", Style::default().fg(Color::DarkGray)));
+                        spans.push(Span::styled("  ~est", Style::default().fg(theme.dim)));
                     }
                     Confidence::High => {}
                 }
@@ -442,13 +483,13 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App) {
             if !i.status_message.is_empty() {
                 spans.push(Span::styled(
                     format!("  · {}", i.status_message),
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(theme.dim),
                 ));
             }
             let updated = i.last_updated.with_timezone(&Local).format("%H:%M:%S");
             spans.push(Span::styled(
                 format!("  ↻{}", updated),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(theme.dim),
             ));
             Line::from(spans)
         }
@@ -461,7 +502,7 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App) {
 
 const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
-fn render_footer(f: &mut Frame, area: Rect, app: &App) {
+fn render_footer(f: &mut Frame, area: Rect, app: &App, theme: &ColorTheme) {
     let refresh = format!("auto:{}s", app.refresh_seconds);
     let eur = if app.eur_per_usd > 0.0 {
         format!("  €/$ {:.4}", app.eur_per_usd)
@@ -482,7 +523,7 @@ fn render_footer(f: &mut Frame, area: Rect, app: &App) {
                 "  ↻{}",
                 app.last_refresh.with_timezone(&Local).format("%H:%M:%S")
             ),
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(theme.dim),
         )
     };
 
@@ -502,8 +543,16 @@ fn render_footer(f: &mut Frame, area: Rect, app: &App) {
         key("?"),
         Span::raw(" help"),
         sep(),
-        Span::styled(refresh, Style::default().fg(Color::DarkGray)),
-        Span::styled(eur, Style::default().fg(Color::DarkGray)),
+        key("F1"),
+        Span::raw(" theme"),
+        sep(),
+        Span::styled(
+            format!("[{}]", theme.name),
+            Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+        ),
+        sep(),
+        Span::styled(refresh, Style::default().fg(theme.dim)),
+        Span::styled(eur, Style::default().fg(theme.dim)),
         status,
     ]);
     let block = Block::default()
@@ -555,6 +604,10 @@ fn render_help(f: &mut Frame, area: Rect) {
         Line::from(vec![
             Span::styled("r / R", Style::default().fg(Color::Yellow)),
             Span::raw("         force refresh"),
+        ]),
+        Line::from(vec![
+            Span::styled("F1", Style::default().fg(Color::Yellow)),
+            Span::raw("          cycle color theme"),
         ]),
         Line::from(vec![
             Span::styled("↑ / k", Style::default().fg(Color::Yellow)),

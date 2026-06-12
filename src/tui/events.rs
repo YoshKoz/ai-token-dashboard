@@ -9,6 +9,7 @@ pub enum AppEvent {
     SelectNext,
     SelectPrev,
     ToggleHelp,
+    CycleTheme,
     Resize(u16, u16),
     Tick,
 }
@@ -21,6 +22,7 @@ pub fn handle_key(key: KeyEvent) -> Option<AppEvent> {
         KeyCode::Down | KeyCode::Char('j') => Some(AppEvent::SelectNext),
         KeyCode::Up | KeyCode::Char('k') => Some(AppEvent::SelectPrev),
         KeyCode::Char('?') | KeyCode::Char('h') | KeyCode::Char('H') => Some(AppEvent::ToggleHelp),
+        KeyCode::F(1) => Some(AppEvent::CycleTheme),
         _ => None,
     }
 }

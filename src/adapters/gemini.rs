@@ -369,10 +369,10 @@ async fn scrape_gemini_quota() -> Result<(Option<UtilizationWindow>, Option<Stri
 }
 
 async fn scrape_with_timeout(session: &str) -> Result<(Option<UtilizationWindow>, Option<String>)> {
-    let output = tokio::time::timeout(Duration::from_secs(15), async {
+    let output = tokio::time::timeout(Duration::from_secs(8), async {
         loop {
             let out = tmux_capture(session).await;
-            if out.contains("% used") {
+            if out.contains("% used") || out.contains("limit reached") {
                 return out;
             }
             tokio::time::sleep(Duration::from_millis(400)).await;
@@ -381,8 +381,8 @@ async fn scrape_with_timeout(session: &str) -> Result<(Option<UtilizationWindow>
     .await
     .map_err(|_| anyhow::anyhow!("gemini startup timeout"))?;
 
-    let util = parse_quota_output(&output)?;
     let plan = parse_gemini_plan(&output);
+    let util = parse_quota_output(&output).unwrap_or(None);
     Ok((util, plan))
 }
 
@@ -413,26 +413,34 @@ async fn tmux_capture(session: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Parse "0% used" or "42% used" from the Gemini status bar.
+/// Parse "0% used", "42% used", or "limit reached" from the Gemini status bar.
+/// "limit reached" → 100% utilization.
 /// Reset time is not shown by Gemini — estimate as next local midnight (daily quota).
 fn parse_quota_output(text: &str) -> Result<Option<UtilizationWindow>> {
-    let re = Regex::new(r"(\d+)% used").unwrap();
-    let pct_used: f64 = match re
-        .captures(text)
-        .and_then(|c| c.get(1)?.as_str().parse().ok())
-    {
-        Some(v) => v,
-        None => return Ok(None),
-    };
+    let re_used = Regex::new(r"(\d+)% used").unwrap();
+    if let Some(caps) = re_used.captures(text) {
+        let pct_used: f64 = match caps.get(1).and_then(|m| m.as_str().parse().ok()) {
+            Some(v) => v,
+            None => return Ok(None),
+        };
+        let resets_at = next_local_midnight();
+        return Ok(Some(UtilizationWindow {
+            utilization: pct_used,
+            resets_at,
+            label: "day".to_string(),
+        }));
+    }
 
-    // Estimate reset at next local midnight (daily quota assumption)
-    let resets_at = next_local_midnight();
+    if text.contains("limit reached") || text.contains("quota exhausted") {
+        let resets_at = next_local_midnight();
+        return Ok(Some(UtilizationWindow {
+            utilization: 100.0,
+            resets_at,
+            label: "day".to_string(),
+        }));
+    }
 
-    Ok(Some(UtilizationWindow {
-        utilization: pct_used,
-        resets_at,
-        label: "day".to_string(),
-    }))
+    Ok(None)
 }
 
 fn next_local_midnight() -> DateTime<Utc> {
