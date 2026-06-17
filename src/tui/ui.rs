@@ -18,33 +18,43 @@ pub struct ColorTheme {
     pub highlight_bg: Color,
     pub dim: Color,
     pub dim_selected: Color,
+    pub border: Color,
+    pub separator: Color,
 }
 
 impl ColorTheme {
     pub const ALL: &'static [ColorTheme] = &[
         ColorTheme {
-            name: "Default",
-            highlight_bg: Color::DarkGray,
-            dim: Color::DarkGray,
-            dim_selected: Color::White,
+            name: "OLED",
+            highlight_bg: Color::Rgb(0, 102, 144),
+            dim: Color::Rgb(110, 135, 165),
+            dim_selected: Color::Rgb(244, 247, 251),
+            border: Color::Rgb(0, 110, 140),
+            separator: Color::Rgb(55, 75, 105),
         },
         ColorTheme {
             name: "Ocean",
-            highlight_bg: Color::Blue,
-            dim: Color::Gray,
-            dim_selected: Color::White,
+            highlight_bg: Color::Rgb(0, 70, 160),
+            dim: Color::Rgb(95, 140, 195),
+            dim_selected: Color::Rgb(205, 230, 255),
+            border: Color::Rgb(50, 115, 185),
+            separator: Color::Rgb(35, 65, 110),
         },
         ColorTheme {
-            name: "Forest",
-            highlight_bg: Color::Green,
-            dim: Color::Gray,
-            dim_selected: Color::White,
+            name: "Violet",
+            highlight_bg: Color::Rgb(85, 45, 155),
+            dim: Color::Rgb(150, 110, 205),
+            dim_selected: Color::Rgb(220, 200, 255),
+            border: Color::Rgb(100, 60, 175),
+            separator: Color::Rgb(60, 38, 100),
         },
         ColorTheme {
             name: "Sunset",
-            highlight_bg: Color::Magenta,
-            dim: Color::Gray,
-            dim_selected: Color::White,
+            highlight_bg: Color::Rgb(140, 48, 95),
+            dim: Color::Rgb(195, 120, 150),
+            dim_selected: Color::Rgb(255, 220, 230),
+            border: Color::Rgb(160, 58, 110),
+            separator: Color::Rgb(90, 38, 65),
         },
     ];
 
@@ -139,7 +149,7 @@ fn render_table(f: &mut Frame, area: Rect, app: &App, theme: &ColorTheme) {
             Block::default()
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)
-                .border_style(Style::default().fg(Color::DarkGray))
+                .border_style(Style::default().fg(theme.border))
                 .title(Span::styled(
                     " Tools ",
                     Style::default().fg(Color::White).add_modifier(Modifier::BOLD),
@@ -168,7 +178,7 @@ fn quota_cell_for(info: &AppInfo, theme: &ColorTheme, selected: bool) -> (Cell<'
             ..
         } => {
             if !all_utils.is_empty() {
-                multi_quota_cell(all_utils)
+                multi_quota_cell(all_utils, theme)
             } else {
                 match (session_util.as_ref(), week_util.as_ref()) {
                     (Some(session), Some(week)) => dual_quota_cell(session, week),
@@ -229,7 +239,7 @@ fn build_row(info: &AppInfo, selected: bool, eur_per_usd: f64, theme: &ColorThem
                 _ => dash(),
             };
 
-            let cost_cell = cost_eur_cell(month.as_ref(), eur_per_usd);
+            let cost_cell = cost_cell(info, month.as_ref(), eur_per_usd, theme);
 
             let plan_cell = match &info.plan {
                 Some(p) => Cell::from(p.clone()).style(Style::default().fg(Color::Cyan)),
@@ -319,10 +329,10 @@ fn dual_quota_cell(
     )
 }
 
-fn multi_quota_cell(utils: &[crate::model::UtilizationWindow]) -> (Cell<'static>, u16) {
+fn multi_quota_cell(utils: &[crate::model::UtilizationWindow], theme: &ColorTheme) -> (Cell<'static>, u16) {
     if utils.is_empty() {
         return (
-            Cell::from("─").style(Style::default().fg(Color::DarkGray)),
+            Cell::from("─").style(Style::default().fg(theme.separator)),
             1,
         );
     }
@@ -343,9 +353,25 @@ fn multi_quota_cell(utils: &[crate::model::UtilizationWindow]) -> (Cell<'static>
     )
 }
 
-fn cost_eur_cell(month: Option<&crate::model::TokenBreakdown>, eur_per_usd: f64) -> Cell<'static> {
-    match month {
-        Some(m) if m.cost_usd > 0.0 => {
+fn is_free_plan(plan: Option<&str>) -> bool {
+    match plan {
+        None => true,
+        Some(p) => {
+            let lower = p.to_lowercase();
+            lower == "free" || lower == "local" || lower.is_empty()
+        }
+    }
+}
+
+fn cost_cell(
+    info: &AppInfo,
+    month: Option<&crate::model::TokenBreakdown>,
+    eur_per_usd: f64,
+    theme: &ColorTheme,
+) -> Cell<'static> {
+    // Pay-per-use: show actual cost
+    if let Some(m) = month {
+        if m.cost_usd > 0.0 {
             let eur = m.cost_usd * eur_per_usd;
             let prefix = if m.cost_exact { "€" } else { "~€" };
             let text = if eur >= 1.0 {
@@ -360,11 +386,61 @@ fn cost_eur_cell(month: Option<&crate::model::TokenBreakdown>, eur_per_usd: f64)
             } else {
                 Color::Green
             };
-            Cell::from(text).style(Style::default().fg(color))
+            return Cell::from(text).style(Style::default().fg(color));
         }
-        Some(m) if m.total() > 0 => Cell::from("sub").style(Style::default().fg(Color::Cyan)),
-        _ => Cell::from("─").style(Style::default().fg(Color::DarkGray)),
     }
+    // Subscription-based: show monthly subscription cost
+    if let Some(cost) = info.subscription_cost_eur {
+        if cost > 0.0 {
+            let text = format!("€{:.2}/mo", cost);
+            let color = if cost >= 20.0 {
+                Color::Red
+            } else if cost >= 10.0 {
+                Color::Yellow
+            } else {
+                Color::Green
+            };
+            return Cell::from(text).style(Style::default().fg(color));
+        }
+    }
+    // Fallback: has tokens but no cost info
+    if let Some(m) = month {
+        if m.total() > 0 {
+            if is_free_plan(info.plan.as_deref()) {
+                return Cell::from("─").style(Style::default().fg(theme.separator));
+            }
+            return Cell::from("sub").style(Style::default().fg(Color::Cyan));
+        }
+    }
+    Cell::from("─").style(Style::default().fg(theme.separator))
+}
+
+fn cost_stdout(info: &AppInfo, month: Option<&crate::model::TokenBreakdown>, eur_per_usd: f64) -> String {
+    if let Some(m) = month {
+        if m.cost_usd > 0.0 {
+            let eur = m.cost_usd * eur_per_usd;
+            let prefix = if m.cost_exact { "€" } else { "~€" };
+            return if eur >= 1.0 {
+                format!("{}{:.2}", prefix, eur)
+            } else {
+                format!("{}{:.3}", prefix, eur)
+            };
+        }
+    }
+    if let Some(cost) = info.subscription_cost_eur {
+        if cost > 0.0 {
+            return format!("€{:.2}/mo", cost);
+        }
+    }
+    if let Some(m) = month {
+        if m.total() > 0 {
+            if is_free_plan(info.plan.as_deref()) {
+                return "─".to_string();
+            }
+            return "sub".to_string();
+        }
+    }
+    "─".to_string()
 }
 
 fn format_reset(reset_at: Option<&chrono::DateTime<Utc>>) -> String {
@@ -454,7 +530,7 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App, theme: &ColorTheme) {
                     } else if u.utilization >= 80.0 {
                         Color::Yellow
                     } else {
-                        Color::DarkGray
+                        theme.dim
                     };
                     spans.push(Span::styled(
                         format!(
@@ -543,7 +619,7 @@ fn render_footer(f: &mut Frame, area: Rect, app: &App, theme: &ColorTheme) {
         key("?"),
         Span::raw(" help"),
         sep(),
-        key("F1"),
+        key("F1/T"),
         Span::raw(" theme"),
         sep(),
         Span::styled(
@@ -558,7 +634,7 @@ fn render_footer(f: &mut Frame, area: Rect, app: &App, theme: &ColorTheme) {
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(Color::DarkGray));
+        .border_style(Style::default().fg(theme.border));
     let para = Paragraph::new(text).block(block);
     f.render_widget(para, area);
 }
@@ -606,8 +682,8 @@ fn render_help(f: &mut Frame, area: Rect) {
             Span::raw("         force refresh"),
         ]),
         Line::from(vec![
-            Span::styled("F1", Style::default().fg(Color::Yellow)),
-            Span::raw("          cycle color theme"),
+            Span::styled("F1 / T", Style::default().fg(Color::Yellow)),
+            Span::raw("       cycle color theme"),
         ]),
         Line::from(vec![
             Span::styled("↑ / k", Style::default().fg(Color::Yellow)),
@@ -709,19 +785,7 @@ pub fn render_once_stdout(infos: &[AppInfo], eur_per_usd: f64) {
                     _ => "─".to_string(),
                 };
 
-                let cost = match month.as_ref() {
-                    Some(m) if m.cost_usd > 0.0 => {
-                        let eur = m.cost_usd * eur_per_usd;
-                        let prefix = if m.cost_exact { "€" } else { "~€" };
-                        if eur >= 1.0 {
-                            format!("{}{:.2}", prefix, eur)
-                        } else {
-                            format!("{}{:.3}", prefix, eur)
-                        }
-                    }
-                    Some(m) if m.total() > 0 => "sub".to_string(),
-                    _ => "─".to_string(),
-                };
+                let cost = cost_stdout(info, month.as_ref(), eur_per_usd);
 
                 let plan = info.plan.as_deref().unwrap_or("─");
                 let resets = format_reset(resets_at.as_ref());

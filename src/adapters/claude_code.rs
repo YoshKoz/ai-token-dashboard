@@ -228,6 +228,7 @@ impl Adapter for ClaudeCodeAdapter {
             },
             status_message,
             plan,
+            subscription_cost_eur: cfg.subscription_cost_eur,
             last_updated: Utc::now(),
         })
     }

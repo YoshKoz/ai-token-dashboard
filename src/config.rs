@@ -15,6 +15,8 @@ pub struct AppConfig {
     pub manual_today_tokens: Option<u64>,
     pub manual_month_tokens: Option<u64>,
     pub custom_log_paths: Vec<String>,
+    /// Monthly subscription cost in EUR. When set, shown in cost column for subscription-based services.
+    pub subscription_cost_eur: Option<f64>,
 }
 
 impl Default for AppConfig {
@@ -28,6 +30,7 @@ impl Default for AppConfig {
             manual_today_tokens: None,
             manual_month_tokens: None,
             custom_log_paths: vec![],
+            subscription_cost_eur: None,
         }
     }
 }
@@ -45,6 +48,9 @@ impl Default for Config {
         for id in &[
             "claude_code",
             "opencode",
+            "go",
+            "zen",
+            "opencode_other",
             "gemini",
             "codex",
             "continue_dev",
@@ -55,9 +61,16 @@ impl Default for Config {
         ] {
             apps.insert(id.to_string(), AppConfig::default());
         }
-        // Sensible default log paths
+        // Sensible defaults
         if let Some(app) = apps.get_mut("claude_code") {
             app.custom_log_paths = vec!["~/.claude/projects".to_string()];
+            app.subscription_cost_eur = Some(20.0);
+        }
+        if let Some(app) = apps.get_mut("go") {
+            app.subscription_cost_eur = Some(8.65); // $10/mo flat subscription
+        }
+        if let Some(app) = apps.get_mut("codex") {
+            app.subscription_cost_eur = Some(18.40); // ChatGPT Plus ($20/mo)
         }
         Config {
             refresh_seconds: 5,

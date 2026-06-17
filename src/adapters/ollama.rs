@@ -51,6 +51,7 @@ impl Adapter for OllamaAdapter {
                 status: AppStatus::NotInstalled,
                 status_message: "not installed".to_string(),
                 plan: None,
+                subscription_cost_eur: cfg.subscription_cost_eur,
                 last_updated: Utc::now(),
             });
         }
@@ -95,6 +96,7 @@ impl Adapter for OllamaAdapter {
             },
             status_message,
             plan: Some("local".to_string()),
+            subscription_cost_eur: cfg.subscription_cost_eur,
             last_updated: Utc::now(),
         })
     }

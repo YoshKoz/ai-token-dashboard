@@ -144,6 +144,7 @@ impl Adapter for CodexAdapter {
             status,
             status_message: String::new(),
             plan: read_cached_plan(),
+            subscription_cost_eur: cfg.subscription_cost_eur,
             last_updated: Utc::now(),
         })
     }
