@@ -12,10 +12,7 @@ fn ollama_parse_tags_response() {
     }
     let resp: TagsResponse = serde_json::from_str(json).unwrap();
     assert_eq!(resp.models.len(), 2);
-    assert_eq!(
-        resp.models[0].name.as_deref(),
-        Some("llama3.2:latest")
-    );
+    assert_eq!(resp.models[0].name.as_deref(), Some("llama3.2:latest"));
 }
 
 #[test]

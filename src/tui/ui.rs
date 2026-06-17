@@ -59,7 +59,11 @@ impl ColorTheme {
     ];
 
     pub fn dim_fg(&self, selected: bool) -> Color {
-        if selected { self.dim_selected } else { self.dim }
+        if selected {
+            self.dim_selected
+        } else {
+            self.dim
+        }
     }
 }
 
@@ -152,7 +156,9 @@ fn render_table(f: &mut Frame, area: Rect, app: &App, theme: &ColorTheme) {
                 .border_style(Style::default().fg(theme.border))
                 .title(Span::styled(
                     " Tools ",
-                    Style::default().fg(Color::White).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD),
                 )),
         )
         .row_highlight_style(
@@ -182,7 +188,9 @@ fn quota_cell_for(info: &AppInfo, theme: &ColorTheme, selected: bool) -> (Cell<'
             } else {
                 match (session_util.as_ref(), week_util.as_ref()) {
                     (Some(session), Some(week)) => dual_quota_cell(session, week),
-                    (Some(u), None) | (None, Some(u)) => (quota_bar_cell(u.utilization, &u.label), 1),
+                    (Some(u), None) | (None, Some(u)) => {
+                        (quota_bar_cell(u.utilization, &u.label), 1)
+                    }
                     (None, None) => match info.pct_weekly() {
                         Some(ratio) => {
                             let bar = progress_bar(ratio, BAR_WIDTH);
@@ -290,8 +298,8 @@ fn build_row(info: &AppInfo, selected: bool, eur_per_usd: f64, theme: &ColorThem
             .height(height)
         }
         AppStatus::QuotaExhausted { reset_at, .. } => {
-            let reset_cell = Cell::from(format_reset(reset_at.as_ref()))
-                .style(Style::default().fg(Color::Red));
+            let reset_cell =
+                Cell::from(format_reset(reset_at.as_ref())).style(Style::default().fg(Color::Red));
             Row::new(vec![
                 name_cell,
                 quota_cell,
@@ -329,7 +337,10 @@ fn dual_quota_cell(
     )
 }
 
-fn multi_quota_cell(utils: &[crate::model::UtilizationWindow], theme: &ColorTheme) -> (Cell<'static>, u16) {
+fn multi_quota_cell(
+    utils: &[crate::model::UtilizationWindow],
+    theme: &ColorTheme,
+) -> (Cell<'static>, u16) {
     if utils.is_empty() {
         return (
             Cell::from("─").style(Style::default().fg(theme.separator)),
@@ -415,7 +426,11 @@ fn cost_cell(
     Cell::from("─").style(Style::default().fg(theme.separator))
 }
 
-fn cost_stdout(info: &AppInfo, month: Option<&crate::model::TokenBreakdown>, eur_per_usd: f64) -> String {
+fn cost_stdout(
+    info: &AppInfo,
+    month: Option<&crate::model::TokenBreakdown>,
+    eur_per_usd: f64,
+) -> String {
     if let Some(m) = month {
         if m.cost_usd > 0.0 {
             let eur = m.cost_usd * eur_per_usd;
@@ -624,7 +639,9 @@ fn render_footer(f: &mut Frame, area: Rect, app: &App, theme: &ColorTheme) {
         sep(),
         Span::styled(
             format!("[{}]", theme.name),
-            Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
         ),
         sep(),
         Span::styled(refresh, Style::default().fg(theme.dim)),
@@ -729,7 +746,9 @@ fn render_help(f: &mut Frame, area: Rect) {
                 .border_type(BorderType::Rounded)
                 .title(Span::styled(
                     " Help  ? to close ",
-                    Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD),
                 ))
                 .border_style(Style::default().fg(Color::Yellow)),
         )

@@ -76,13 +76,28 @@ pub fn query_other_provider_sessions(
             let tokens_cache_read: u64 = row.get::<_, i64>(4)? as u64;
             let tokens_cache_write: u64 = row.get::<_, i64>(5)? as u64;
             let cost: f64 = row.get(6)?;
-            Ok((time_created, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write, cost))
+            Ok((
+                time_created,
+                tokens_input,
+                tokens_output,
+                tokens_reasoning,
+                tokens_cache_read,
+                tokens_cache_write,
+                cost,
+            ))
         })
         .context("executing query")?;
 
     for row in rows {
-        let (time_created, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write, cost) =
-            row.context("reading row")?;
+        let (
+            time_created,
+            tokens_input,
+            tokens_output,
+            tokens_reasoning,
+            tokens_cache_read,
+            tokens_cache_write,
+            cost,
+        ) = row.context("reading row")?;
         let breakdown = TokenBreakdown {
             input: tokens_input + tokens_reasoning,
             output: tokens_output,

@@ -43,8 +43,14 @@ fn parses_continue_session_files() {
         let v: serde_json::Value = serde_json::from_str(&content).unwrap();
         let usage = v.get("usage").unwrap();
         let bd = ai_token_dashboard::model::TokenBreakdown {
-            input: usage.get("prompt_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
-            output: usage.get("completion_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
+            input: usage
+                .get("prompt_tokens")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0),
+            output: usage
+                .get("completion_tokens")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0),
             cache_creation: usage
                 .get("prompt_tokens_details")
                 .and_then(|d| d.get("cache_write_tokens"))
@@ -55,7 +61,10 @@ fn parses_continue_session_files() {
                 .and_then(|d| d.get("cached_tokens"))
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0),
-            cost_usd: usage.get("total_cost").and_then(|v| v.as_f64()).unwrap_or(0.0),
+            cost_usd: usage
+                .get("total_cost")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0),
             cost_exact: true,
         };
         count += 1;

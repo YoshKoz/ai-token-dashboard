@@ -7,7 +7,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use crate::adapters::Adapter;
 use crate::config::AppConfig;
-use crate::model::{AppInfo, AppStatus, TokenBreakdown, Confidence};
+use crate::model::{AppInfo, AppStatus, Confidence, TokenBreakdown};
 
 pub struct AntigravityAdapter;
 

@@ -283,14 +283,14 @@ fn read_cache_error() -> Option<(u64, String)> {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let in_backoff = entry
-        .retry_not_before
-        .map(|t| now < t)
-        .unwrap_or(false);
+    let in_backoff = entry.retry_not_before.map(|t| now < t).unwrap_or(false);
     let has_data = entry.session.is_some();
     if in_backoff && !has_data {
         let remaining = entry.retry_not_before.unwrap_or(0).saturating_sub(now);
-        Some((remaining, format!("quota API unavailable (retry in {}s)", remaining)))
+        Some((
+            remaining,
+            format!("quota API unavailable (retry in {}s)", remaining),
+        ))
     } else {
         None
     }
