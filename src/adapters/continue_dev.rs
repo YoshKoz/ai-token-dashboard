@@ -81,6 +81,7 @@ impl Adapter for ContinueDevAdapter {
             status,
             status_message: msg,
             plan: None,
+            subscription_cost_eur: cfg.subscription_cost_eur,
             last_updated: Utc::now(),
         })
     }

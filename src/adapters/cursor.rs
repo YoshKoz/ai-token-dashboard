@@ -39,6 +39,7 @@ impl Adapter for CursorAdapter {
                 status: AppStatus::NotInstalled,
                 status_message: "not installed".to_string(),
                 plan,
+                subscription_cost_eur: cfg.subscription_cost_eur,
                 last_updated: Utc::now(),
             });
         };
@@ -68,6 +69,7 @@ impl Adapter for CursorAdapter {
             },
             status_message: "local state found; no local token counters exposed".to_string(),
             plan,
+            subscription_cost_eur: cfg.subscription_cost_eur,
             last_updated: Utc::now(),
         })
     }

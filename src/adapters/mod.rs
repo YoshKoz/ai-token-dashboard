@@ -13,9 +13,13 @@ pub mod continue_dev;
 pub mod cursor;
 pub mod exchange_rate;
 pub mod gemini;
+pub mod go;
 pub mod ollama;
 pub mod opencode;
+pub mod opencode_other;
+pub mod opencode_shared;
 pub mod qwen_code;
+pub mod zen;
 
 #[async_trait]
 pub trait Adapter: Send + Sync {
@@ -33,6 +37,9 @@ impl Registry {
             adapters: vec![
                 Arc::new(claude_code::ClaudeCodeAdapter),
                 Arc::new(opencode::OpenCodeAdapter),
+                Arc::new(go::GoAdapter),
+                Arc::new(zen::ZenAdapter),
+                Arc::new(opencode_other::OpenCodeOtherAdapter),
                 Arc::new(gemini::GeminiAdapter),
                 Arc::new(codex::CodexAdapter),
                 Arc::new(continue_dev::ContinueDevAdapter),
@@ -77,6 +84,9 @@ impl Registry {
         let order = [
             "claude_code",
             "opencode",
+            "go",
+            "zen",
+            "opencode_other",
             "gemini",
             "codex",
             "continue_dev",
@@ -97,7 +107,10 @@ fn fallback_info(id: &'static str, msg: &str) -> AppInfo {
 
     let display = match id {
         "claude_code" => "Claude Code",
-        "opencode" => "OpenCode",
+        "opencode" => "OpenCode (Free)",
+        "go" => "OpenCode Go",
+        "zen" => "OpenCode Zen",
+        "opencode_other" => "OpenCode (Other)",
         "gemini" => "Gemini CLI",
         "codex" => "Codex CLI",
         "antigravity" => "Antigravity",
@@ -120,6 +133,7 @@ fn fallback_info(id: &'static str, msg: &str) -> AppInfo {
         status: AppStatus::InstalledNoSource,
         status_message: msg.to_string(),
         plan: None,
+        subscription_cost_eur: None,
         last_updated: Utc::now(),
     }
 }

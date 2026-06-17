@@ -59,6 +59,7 @@ impl Adapter for GeminiAdapter {
                 },
                 status_message: "quota exhausted (detected from CLI error file)".to_string(),
                 plan: None,
+                subscription_cost_eur: cfg.subscription_cost_eur,
                 last_updated: Utc::now(),
             });
         }
@@ -152,6 +153,7 @@ impl Adapter for GeminiAdapter {
             status,
             status_message: msg,
             plan,
+            subscription_cost_eur: cfg.subscription_cost_eur,
             last_updated: Utc::now(),
         })
     }
@@ -386,14 +388,17 @@ async fn scrape_with_timeout(session: &str) -> Result<(Option<UtilizationWindow>
     Ok((util, plan))
 }
 
-/// Parse "Plan: Gemini Code Assist for individuals /upgrade" → "Code Assist"
+/// Parse "Plan: Gemini Code Assist for individuals /upgrade" → "Free" or "Code Assist"
 fn parse_gemini_plan(text: &str) -> Option<String> {
     let re = Regex::new(r"Plan:\s+(.+?)(?:\s+/\w+)?$").unwrap();
     for line in text.lines() {
         if let Some(caps) = re.captures(line.trim()) {
             let plan = caps.get(1)?.as_str().trim().to_string();
-            // Shorten "Gemini Code Assist for individuals" → "Code Assist"
-            let short = if plan.contains("Code Assist") {
+            // The free individual plan is "Gemini Code Assist for individuals"
+            // Paid tiers are "Gemini Code Assist Standard" and "Gemini Code Assist Enterprise"
+            let short = if plan.contains("Code Assist") && plan.contains("individuals") {
+                "Free".to_string()
+            } else if plan.contains("Code Assist") {
                 "Code Assist".to_string()
             } else {
                 plan

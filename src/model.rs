@@ -109,6 +109,9 @@ pub struct AppInfo {
     pub status_message: String,
     pub last_updated: DateTime<Utc>,
     pub plan: Option<String>,
+    /// Monthly subscription cost in EUR (set for subscription-based services).
+    /// When present and > 0, shown instead of "sub" in the cost column.
+    pub subscription_cost_eur: Option<f64>,
 }
 
 impl AppInfo {

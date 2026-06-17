@@ -23,6 +23,7 @@ pub fn handle_key(key: KeyEvent) -> Option<AppEvent> {
         KeyCode::Up | KeyCode::Char('k') => Some(AppEvent::SelectPrev),
         KeyCode::Char('?') | KeyCode::Char('h') | KeyCode::Char('H') => Some(AppEvent::ToggleHelp),
         KeyCode::F(1) => Some(AppEvent::CycleTheme),
+        KeyCode::Char('t') | KeyCode::Char('T') => Some(AppEvent::CycleTheme),
         _ => None,
     }
 }
