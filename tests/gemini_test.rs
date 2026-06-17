@@ -19,11 +19,7 @@ async fn parses_gemini_jsonl_tokens() {
     drop(f);
 
     // Walk and parse via the same logic as GeminiAdapter does
-    let today_start = now
-        .date_naive()
-        .and_hms_opt(0, 0, 0)
-        .unwrap()
-        .and_utc();
+    let today_start = now.date_naive().and_hms_opt(0, 0, 0).unwrap().and_utc();
     let month_start = chrono::Utc
         .with_ymd_and_hms(now.year(), now.month(), 1, 0, 0, 0)
         .unwrap();
@@ -101,8 +97,7 @@ async fn gemini_skips_old_files_by_mtime() {
     std::fs::write(&path, line).unwrap();
 
     // Set mtime to 2001-01-01
-    let old_time = std::time::SystemTime::UNIX_EPOCH
-        + std::time::Duration::from_secs(978307200);
+    let old_time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(978307200);
     filetime::set_file_mtime(&path, old_time.into()).unwrap();
 
     // Walk files: the old file should be skipped by mtime

@@ -25,9 +25,18 @@ fn antigravity_parses_log_timestamp() {
     let line = "E0531 13:46:41.888313 12345 myfile.go:200] RESOURCE_EXHAUSTED: quota reached. Resets in 23h59m59s";
     let re = regex::Regex::new(r"Resets in (?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?").unwrap();
     let caps = re.captures(line).unwrap();
-    let hours: u64 = caps.get(1).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
-    let mins: u64 = caps.get(2).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
-    let secs: u64 = caps.get(3).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
+    let hours: u64 = caps
+        .get(1)
+        .and_then(|m| m.as_str().parse().ok())
+        .unwrap_or(0);
+    let mins: u64 = caps
+        .get(2)
+        .and_then(|m| m.as_str().parse().ok())
+        .unwrap_or(0);
+    let secs: u64 = caps
+        .get(3)
+        .and_then(|m| m.as_str().parse().ok())
+        .unwrap_or(0);
     assert_eq!(hours, 23);
     assert_eq!(mins, 59);
     assert_eq!(secs, 59);

@@ -35,11 +35,9 @@ fn parses_codex_thread_tokens_from_sqlite() {
         .map(|d| d.and_utc().timestamp_millis())
         .unwrap();
 
-    let conn = rusqlite::Connection::open_with_flags(
-        &db_path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
+    let conn =
+        rusqlite::Connection::open_with_flags(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
     let mut stmt = conn
         .prepare(
             "SELECT tokens_used, COALESCE(created_at_ms, created_at * 1000) AS ts \

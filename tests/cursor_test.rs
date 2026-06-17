@@ -5,10 +5,8 @@ fn cursor_reads_plan_from_sqlite() {
     let dir = TempDir::new().unwrap();
     let db_path = dir.path().join("state.vscdb");
     let conn = rusqlite::Connection::open(&db_path).unwrap();
-    conn.execute_batch(
-        "CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);",
-    )
-    .unwrap();
+    conn.execute_batch("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);")
+        .unwrap();
     conn.execute(
         "INSERT INTO ItemTable (key, value) VALUES ('cursorAuth/stripeMembershipType', 'Pro');",
         [],
