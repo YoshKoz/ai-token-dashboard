@@ -6,6 +6,7 @@ use std::sync::Arc;
 mod adapters;
 mod config;
 mod model;
+mod state_cache;
 mod tui;
 
 #[derive(Parser, Debug)]
@@ -55,9 +56,11 @@ async fn main() -> Result<()> {
     }
 
     if cli.no_tui {
-        let eur_rate = adapters::exchange_rate::eur_per_usd().await;
         loop {
-            let infos = registry.collect_all(&config).await;
+            let (infos, eur_rate) = tokio::join!(
+                registry.collect_all(&config),
+                adapters::exchange_rate::eur_per_usd()
+            );
             tui::ui::render_once_stdout(&infos, eur_rate);
             println!();
             tokio::time::sleep(std::time::Duration::from_secs(config.refresh_seconds)).await;

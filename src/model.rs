@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TokenBreakdown {
     pub input: u64,
     pub output: u64,
@@ -45,7 +45,7 @@ impl Default for TokenBreakdown {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[allow(dead_code)]
 pub enum Confidence {
     High,
@@ -69,7 +69,7 @@ fn default_window_label() -> String {
     "5h".to_string()
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[allow(dead_code)]
 pub enum AppStatus {
     Active {
@@ -123,11 +123,6 @@ impl AppInfo {
             return Some((u.utilization / 100.0).min(1.0));
         }
         if let AppStatus::Active { month: Some(m), .. } = &self.status {
-            if let Some(limit) = self.weekly_limit {
-                if limit > 0 {
-                    return Some((m.total() as f64 / limit as f64).min(1.0));
-                }
-            }
             if let Some(limit) = self.monthly_limit {
                 if limit > 0 {
                     return Some((m.total() as f64 / limit as f64).min(1.0));

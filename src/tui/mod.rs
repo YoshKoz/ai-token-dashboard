@@ -12,6 +12,7 @@ use crate::adapters::exchange_rate;
 use crate::adapters::Registry;
 use crate::config::Config;
 use crate::model::AppInfo;
+use crate::state_cache;
 
 pub mod events;
 pub mod ui;
@@ -68,25 +69,54 @@ impl App {
 pub async fn run(config: Config, registry: Arc<Registry>) -> Result<()> {
     let refresh_secs = config.refresh_seconds;
 
-    // Initial collection and exchange rate fetch in parallel
-    let (initial, eur_rate) =
-        tokio::join!(registry.collect_all(&config), exchange_rate::eur_per_usd());
+    // Build shell AppInfo list (static metadata only) then restore persisted state
+    let mut initial = registry.empty_infos(&config);
+    let cached_eur = state_cache::restore(&mut initial);
+
+    // Fetch live EUR rate in background; fall back to cached
+    let eur_rate_future = exchange_rate::eur_per_usd();
 
     let (tx, rx) = watch::channel(initial);
-
-    // Background refresh task — also handles manual refresh triggers via force_tx
     let (force_tx, mut force_rx) = tokio::sync::mpsc::channel::<()>(1);
 
+    let eur_rate = match tokio::time::timeout(Duration::from_secs(3), eur_rate_future).await {
+        Ok(r) => r,
+        Err(_) => {
+            if cached_eur > 0.0 {
+                cached_eur
+            } else {
+                0.0
+            }
+        }
+    };
+
+    let (eur_tx, eur_rx) = watch::channel(eur_rate);
+
+    // Kick off initial collection immediately in background
     let registry_bg = Arc::clone(&registry);
     let config_bg = config.clone();
     let tx_bg = tx.clone();
+    let force_tx_init = force_tx.clone();
+    let _ = force_tx_init.try_send(());
+
     tokio::spawn(async move {
         loop {
+            let should_auto = refresh_secs > 0;
             tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(refresh_secs)) => {}
+                _ = async {
+                    if should_auto {
+                        tokio::time::sleep(Duration::from_secs(refresh_secs)).await
+                    } else {
+                        std::future::pending::<()>().await
+                    }
+                } => {}
                 _ = force_rx.recv() => {}
             }
-            let infos = registry_bg.collect_all(&config_bg).await;
+            let (infos, new_eur) = tokio::join!(
+                registry_bg.collect_all(&config_bg),
+                exchange_rate::eur_per_usd()
+            );
+            let _ = eur_tx.send(new_eur);
             if tx_bg.send(infos).is_err() {
                 break;
             }
@@ -99,7 +129,7 @@ pub async fn run(config: Config, registry: Arc<Registry>) -> Result<()> {
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
-    let result = event_loop(&mut terminal, rx, refresh_secs, force_tx, eur_rate).await;
+    let result = event_loop(&mut terminal, rx, eur_rx, refresh_secs, force_tx).await;
 
     disable_raw_mode()?;
     execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
@@ -111,10 +141,11 @@ pub async fn run(config: Config, registry: Arc<Registry>) -> Result<()> {
 async fn event_loop(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     mut rx: watch::Receiver<Vec<AppInfo>>,
+    mut eur_rx: watch::Receiver<f64>,
     refresh_secs: u64,
     force_tx: tokio::sync::mpsc::Sender<()>,
-    eur_per_usd: f64,
 ) -> Result<()> {
+    let eur_per_usd = *eur_rx.borrow_and_update();
     let mut app = App::new(refresh_secs, eur_per_usd);
     app.infos = rx.borrow_and_update().clone();
     app.last_refresh = Utc::now();
@@ -131,6 +162,10 @@ async fn event_loop(
             app.infos = rx.borrow_and_update().clone();
             app.last_refresh = Utc::now();
             app.refreshing = false;
+            if eur_rx.has_changed().unwrap_or(false) {
+                app.eur_per_usd = *eur_rx.borrow_and_update();
+            }
+            state_cache::save(&app.infos, app.eur_per_usd);
         }
 
         match event {

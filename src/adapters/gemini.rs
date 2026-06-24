@@ -281,6 +281,7 @@ fn gemini_breakdown(
     // Gemini writes a source-computed total. Prefer it because cached tokens are
     // also itemized and can otherwise be double-counted in the dashboard total.
     if let Some(total) = total {
+        let output = output.min(total);
         return TokenBreakdown {
             input: total.saturating_sub(output),
             output,
