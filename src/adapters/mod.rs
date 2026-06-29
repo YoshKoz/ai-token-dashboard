@@ -9,16 +9,16 @@ use crate::model::AppInfo;
 pub mod antigravity;
 pub mod claude_code;
 pub mod codex;
-pub mod continue_dev;
 pub mod cursor;
+pub mod desktop;
 pub mod exchange_rate;
 pub mod gemini;
 pub mod go;
-pub mod ollama;
+pub mod hermes;
+pub mod llama_cpp;
 pub mod opencode;
 pub mod opencode_other;
 pub mod opencode_shared;
-pub mod qwen_code;
 pub mod zen;
 
 #[async_trait]
@@ -42,13 +42,28 @@ impl Registry {
                 Arc::new(opencode_other::OpenCodeOtherAdapter),
                 Arc::new(gemini::GeminiAdapter),
                 Arc::new(codex::CodexAdapter),
-                Arc::new(continue_dev::ContinueDevAdapter),
-                Arc::new(qwen_code::QwenCodeAdapter),
-                Arc::new(ollama::OllamaAdapter),
+                Arc::new(hermes::HermesAdapter),
+                Arc::new(llama_cpp::LlamaCppAdapter),
                 Arc::new(cursor::CursorAdapter),
                 Arc::new(antigravity::AntigravityAdapter),
             ],
         }
+    }
+
+    /// Returns placeholder AppInfo entries (InstalledNoSource) for all enabled adapters.
+    /// Used to seed the UI with static metadata before cached/live data is applied.
+    pub fn empty_infos(&self, config: &Config) -> Vec<AppInfo> {
+        let mut results: Vec<AppInfo> = self
+            .adapters
+            .iter()
+            .filter(|a| config.app(a.id()).enabled)
+            .map(|a| fallback_info(a.id(), ""))
+            .collect();
+        if config.app("desktop").enabled {
+            results.extend(desktop::placeholders("connecting…"));
+        }
+        results.sort_by_key(|i| order_pos(i.id));
+        results
     }
 
     pub async fn collect_all(&self, config: &Config) -> Vec<AppInfo> {
@@ -80,25 +95,42 @@ impl Registry {
             }
         }
 
-        // Sort by display order
-        let order = [
-            "claude_code",
-            "opencode",
-            "go",
-            "zen",
-            "opencode_other",
-            "gemini",
-            "codex",
-            "continue_dev",
-            "qwen_code",
-            "ollama",
-            "cursor",
-            "antigravity",
-        ];
+        // Remote desktop tools (single SSH probe, 60s cached) appended as their own group.
+        results.extend(desktop::collect(config).await);
+
         results.retain(|i| !matches!(i.status, crate::model::AppStatus::NotInstalled));
-        results.sort_by_key(|i| order.iter().position(|&o| o == i.id).unwrap_or(99));
+        results.sort_by_key(|i| order_pos(i.id));
         results
     }
+}
+
+/// Display order: local tools first, then the desktop group.
+const ORDER: &[&str] = &[
+    "claude_code",
+    "opencode",
+    "go",
+    "zen",
+    "opencode_other",
+    "gemini",
+    "codex",
+    "hermes",
+    "llama_cpp",
+    "cursor",
+    "antigravity",
+    "desktop_claude_code",
+    "desktop_opencode",
+    "desktop_codex",
+    "desktop_gemini",
+    "desktop_llama_cpp",
+];
+
+fn order_pos(id: &str) -> usize {
+    ORDER.iter().position(|&o| o == id).unwrap_or(99)
+}
+
+/// True for remote desktop entries (rendered under a separate group bar).
+pub fn is_desktop(id: &str) -> bool {
+    id.starts_with("desktop_")
 }
 
 fn fallback_info(id: &'static str, msg: &str) -> AppInfo {
@@ -114,11 +146,10 @@ fn fallback_info(id: &'static str, msg: &str) -> AppInfo {
         "gemini" => "Gemini CLI",
         "codex" => "Codex CLI",
         "antigravity" => "Antigravity",
-        "continue_dev" => "Continue.dev",
-        "qwen_code" => "Qwen Code",
-        "ollama" => "Ollama",
+        "hermes" => "Hermes",
+        "llama_cpp" => "llama.cpp",
         "cursor" => "Cursor",
-        _ => id,
+        _ => desktop::display_name(id).unwrap_or(id),
     };
 
     AppInfo {

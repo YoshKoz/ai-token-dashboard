@@ -1,15 +1,35 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, Months, Utc};
 use dirs::home_dir;
 use rusqlite::{Connection, OpenFlags};
+use serde::Deserialize;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use crate::adapters::Adapter;
 use crate::config::AppConfig;
-use crate::model::{AppInfo, AppStatus, Confidence};
+use crate::model::{AppInfo, AppStatus, Confidence, TokenBreakdown, UtilizationWindow};
 
 pub struct CursorAdapter;
+
+#[derive(Deserialize)]
+struct CursorUsageWindow {
+    #[serde(rename = "numRequests")]
+    num_requests: u64,
+    #[serde(rename = "numTokens")]
+    num_tokens: u64,
+    #[serde(rename = "maxRequestUsage")]
+    max_request_usage: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct CursorUsageResponse {
+    #[serde(rename = "gpt-4")]
+    gpt4: Option<CursorUsageWindow>,
+    #[serde(rename = "startOfMonth")]
+    start_of_month: Option<DateTime<Utc>>,
+}
 
 #[async_trait]
 impl Adapter for CursorAdapter {
@@ -24,7 +44,14 @@ impl Adapter for CursorAdapter {
 
         let version = detect_version(&binary).await;
         let state_db = state_db_path();
-        let plan = state_db.as_ref().and_then(|p| read_plan(p).ok().flatten());
+        let plan = state_db.as_ref().and_then(|p| {
+            read_db_value(p, "cursorAuth/stripeMembershipType")
+                .ok()
+                .flatten()
+        });
+        let access_token = state_db
+            .as_ref()
+            .and_then(|p| read_db_value(p, "cursorAuth/accessToken").ok().flatten());
 
         let Some(binary_path) = binary else {
             return Ok(AppInfo {
@@ -47,7 +74,16 @@ impl Adapter for CursorAdapter {
         let source = state_db
             .as_ref()
             .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|| "~/.config/Cursor/User/globalStorage/state.vscdb not found".into());
+            .unwrap_or_else(|| "state.vscdb not found".into());
+
+        let (month_tokens, all_utils, status_message) = if let Some(token) = access_token {
+            match fetch_usage(&token).await {
+                Ok(usage) => build_status_from_usage(usage, plan.as_deref()),
+                Err(_) => (None, vec![], String::new()),
+            }
+        } else {
+            (None, vec![], "no auth token".to_string())
+        };
 
         Ok(AppInfo {
             id: "cursor",
@@ -60,19 +96,90 @@ impl Adapter for CursorAdapter {
             monthly_limit: cfg.monthly_limit_tokens,
             status: AppStatus::Active {
                 today: None,
-                month: None,
+                month: month_tokens,
                 session_util: None,
                 week_util: None,
-                all_utils: vec![],
+                all_utils,
                 source,
                 confidence: Confidence::High,
             },
-            status_message: "local state found; no local token counters exposed".to_string(),
+            status_message,
             plan,
             subscription_cost_eur: cfg.subscription_cost_eur,
             last_updated: Utc::now(),
         })
     }
+}
+
+fn build_status_from_usage(
+    usage: CursorUsageResponse,
+    plan: Option<&str>,
+) -> (Option<TokenBreakdown>, Vec<UtilizationWindow>, String) {
+    let Some(gpt4) = usage.gpt4 else {
+        return (None, vec![], String::new());
+    };
+
+    let resets_at = usage
+        .start_of_month
+        .and_then(|t| t.checked_add_months(Months::new(1)))
+        .unwrap_or_else(Utc::now);
+
+    let month_tokens = if gpt4.num_tokens > 0 {
+        Some(TokenBreakdown {
+            input: gpt4.num_tokens,
+            output: 0,
+            cache_creation: 0,
+            cache_read: 0,
+            cost_usd: 0.0,
+            cost_exact: false,
+        })
+    } else {
+        None
+    };
+
+    // Determine request limit: from API, or known plan defaults
+    let max_requests = gpt4.max_request_usage.or_else(|| match plan {
+        Some(p) if p.eq_ignore_ascii_case("pro") => Some(500),
+        Some(p) if p.eq_ignore_ascii_case("business") => Some(500),
+        Some(p) if p.eq_ignore_ascii_case("free") => Some(50),
+        _ => Some(50),
+    });
+
+    let util_windows = if let Some(limit) = max_requests {
+        let utilization = (gpt4.num_requests as f64 / limit as f64 * 100.0).min(100.0);
+        vec![UtilizationWindow {
+            utilization,
+            resets_at,
+            label: "mo-req".to_string(),
+        }]
+    } else {
+        vec![]
+    };
+
+    let msg = if max_requests.is_none() && gpt4.num_requests > 0 {
+        format!("{}req used (limit unknown)", gpt4.num_requests)
+    } else if max_requests.is_none() {
+        String::new()
+    } else {
+        String::new()
+    };
+
+    (month_tokens, util_windows, msg)
+}
+
+async fn fetch_usage(access_token: &str) -> Result<CursorUsageResponse> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()?;
+    let resp = client
+        .get("https://api2.cursor.sh/auth/usage")
+        .header("Authorization", format!("Bearer {}", access_token))
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        anyhow::bail!("HTTP {}", resp.status());
+    }
+    Ok(resp.json::<CursorUsageResponse>().await?)
 }
 
 async fn detect_version(binary: &Option<String>) -> Option<String> {
@@ -96,16 +203,15 @@ fn state_db_path() -> Option<PathBuf> {
     path.exists().then_some(path)
 }
 
-fn read_plan(db_path: &PathBuf) -> Result<Option<String>> {
+fn read_db_value(db_path: &PathBuf, key: &str) -> Result<Option<String>> {
     let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .with_context(|| format!("opening {}", db_path.display()))?;
     conn.pragma_update(None, "query_only", "true")?;
-    let mut stmt =
-        conn.prepare("SELECT value FROM ItemTable WHERE key = 'cursorAuth/stripeMembershipType'")?;
-    let mut rows = stmt.query([])?;
+    let mut stmt = conn.prepare("SELECT value FROM ItemTable WHERE key = ?1")?;
+    let mut rows = stmt.query([key])?;
     let Some(row) = rows.next()? else {
         return Ok(None);
     };
-    let plan: String = row.get(0)?;
-    Ok(Some(plan))
+    let val: String = row.get(0)?;
+    Ok(Some(val))
 }

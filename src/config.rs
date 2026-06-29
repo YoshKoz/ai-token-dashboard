@@ -53,11 +53,11 @@ impl Default for Config {
             "opencode_other",
             "gemini",
             "codex",
-            "continue_dev",
-            "qwen_code",
-            "ollama",
+            "hermes",
+            "llama_cpp",
             "cursor",
             "antigravity",
+            "desktop",
         ] {
             apps.insert(id.to_string(), AppConfig::default());
         }

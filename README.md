@@ -6,14 +6,20 @@ Native Rust TUI dashboard showing token usage across AI CLI tools.
 
 | Tool | Token source | Status |
 |------|-------------|--------|
-| Claude Code | `~/.claude/projects/**/*.jsonl` | ✅ Full token data |
+| Claude Code | `~/.claude/projects/**/*.jsonl` + `api/oauth/usage` quota | ✅ Full token + live 5h/7d quota |
 | OpenCode | `~/.local/share/opencode/opencode.db` | ✅ Full token data |
 | Gemini CLI | `~/.gemini/tmp/**/chats/*.jsonl` + live quota scrape | ✅ Token/quota data when present |
 | Codex CLI | `~/.codex/state_5.sqlite` + `/status` scrape | ✅ Token/quota data when present |
-| Continue.dev | `~/.continue/sessions/*.json` + `~/.continue/dev_data/0.2.0/tokensGenerated.jsonl` | ✅ Local token data when present |
-| Qwen Code | VS Code companion / `~/.qwen` | ℹ️ Installed, no local token source found |
-| Ollama | `http://127.0.0.1:11434/api/tags` + `/api/ps` | ℹ️ Live local model state |
+| Hermes | `~/.hermes/state.db` (sessions table) | ✅ Full token + cost data |
+| llama.cpp | `http://127.0.0.1:8080/props` + `/metrics` | ℹ️ Live server state when running |
 | Cursor | `~/.config/Cursor/User/globalStorage/state.vscdb` | ℹ️ Live install/plan state, no local token counters found |
+
+### Desktop group (remote, over SSH)
+
+Tools on a remote `desktop` host (configured in `~/.ssh/config`) appear under a separate
+**Desktop (ssh)** bar. One SSH probe per refresh (60s cached) detects installed CLIs and reads
+Claude's oauth token; the Claude usage API is then called from the local machine, so the desktop's
+5h/7d quota bars are live. Other detected desktop CLIs are listed without remote token data.
 
 ## Install
 
@@ -46,10 +52,17 @@ custom_log_paths = ["~/.claude/projects"]
 enabled = true
 daily_limit_tokens = 1000000
 
-[apps.ollama]
+[apps.hermes]
+enabled = true
+
+[apps.llama_cpp]
 enabled = true
 
 [apps.cursor]
+enabled = true
+
+# Remote desktop group (single SSH probe per refresh). Set enabled = false to hide it.
+[apps.desktop]
 enabled = true
 ```
 

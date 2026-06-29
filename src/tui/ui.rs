@@ -26,35 +26,35 @@ impl ColorTheme {
     pub const ALL: &'static [ColorTheme] = &[
         ColorTheme {
             name: "OLED",
-            highlight_bg: Color::Rgb(0, 102, 144),
-            dim: Color::Rgb(110, 135, 165),
-            dim_selected: Color::Rgb(244, 247, 251),
-            border: Color::Rgb(0, 110, 140),
-            separator: Color::Rgb(55, 75, 105),
+            highlight_bg: Color::Rgb(0, 95, 140),
+            dim: Color::Rgb(165, 190, 215),
+            dim_selected: Color::Rgb(230, 242, 255),
+            border: Color::Rgb(0, 130, 165),
+            separator: Color::Rgb(70, 95, 125),
         },
         ColorTheme {
             name: "Ocean",
-            highlight_bg: Color::Rgb(0, 70, 160),
-            dim: Color::Rgb(95, 140, 195),
-            dim_selected: Color::Rgb(205, 230, 255),
-            border: Color::Rgb(50, 115, 185),
-            separator: Color::Rgb(35, 65, 110),
+            highlight_bg: Color::Rgb(0, 75, 170),
+            dim: Color::Rgb(145, 190, 235),
+            dim_selected: Color::Rgb(210, 235, 255),
+            border: Color::Rgb(60, 130, 200),
+            separator: Color::Rgb(45, 80, 130),
         },
         ColorTheme {
             name: "Violet",
-            highlight_bg: Color::Rgb(85, 45, 155),
-            dim: Color::Rgb(150, 110, 205),
-            dim_selected: Color::Rgb(220, 200, 255),
-            border: Color::Rgb(100, 60, 175),
-            separator: Color::Rgb(60, 38, 100),
+            highlight_bg: Color::Rgb(90, 50, 165),
+            dim: Color::Rgb(195, 160, 240),
+            dim_selected: Color::Rgb(232, 220, 255),
+            border: Color::Rgb(115, 75, 190),
+            separator: Color::Rgb(70, 48, 115),
         },
         ColorTheme {
             name: "Sunset",
-            highlight_bg: Color::Rgb(140, 48, 95),
-            dim: Color::Rgb(195, 120, 150),
-            dim_selected: Color::Rgb(255, 220, 230),
-            border: Color::Rgb(160, 58, 110),
-            separator: Color::Rgb(90, 38, 65),
+            highlight_bg: Color::Rgb(150, 52, 100),
+            dim: Color::Rgb(225, 160, 185),
+            dim_selected: Color::Rgb(255, 228, 238),
+            border: Color::Rgb(175, 65, 120),
+            separator: Color::Rgb(100, 42, 72),
         },
     ];
 
@@ -131,12 +131,29 @@ fn render_table(f: &mut Frame, area: Rect, app: &App, theme: &ColorTheme) {
         });
     let header = Row::new(header_cells).height(1).bottom_margin(1);
 
-    let rows: Vec<Row> = app
+    // Local tools come first, then the desktop group. Insert a visual separator bar
+    // at the boundary; it never receives selection (selection indexes app.infos).
+    let local_count = app
         .infos
         .iter()
-        .enumerate()
-        .map(|(i, info)| build_row(info, i == app.selected, app.eur_per_usd, theme))
-        .collect();
+        .filter(|i| !crate::adapters::is_desktop(i.id))
+        .count();
+    let has_desktop = local_count < app.infos.len();
+
+    let mut rows: Vec<Row> = Vec::with_capacity(app.infos.len() + 1);
+    for (i, info) in app.infos.iter().enumerate() {
+        if has_desktop && i == local_count {
+            rows.push(group_separator_row(theme));
+        }
+        rows.push(build_row(info, i == app.selected, app.eur_per_usd, theme));
+    }
+
+    // Display index of the selected row shifts by 1 once we're past the separator.
+    let display_selected = if has_desktop && app.selected >= local_count {
+        app.selected + 1
+    } else {
+        app.selected
+    };
 
     let widths = [
         Constraint::Length(14),
@@ -168,8 +185,19 @@ fn render_table(f: &mut Frame, area: Rect, app: &App, theme: &ColorTheme) {
         );
 
     let mut state = TableState::default();
-    state.select(Some(app.selected));
+    state.select(Some(display_selected));
     f.render_stateful_widget(table, area, &mut state);
+}
+
+/// A non-selectable bar separating the local tools from the remote desktop group.
+fn group_separator_row(theme: &ColorTheme) -> Row<'static> {
+    let label = Cell::from("── Desktop (ssh) ──").style(
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD),
+    );
+    let fill = || Cell::from("").style(Style::default().fg(theme.separator));
+    Row::new(vec![label, fill(), fill(), fill(), fill(), fill()]).height(1)
 }
 
 /// Returns (cell, row_height).
@@ -193,9 +221,10 @@ fn quota_cell_for(info: &AppInfo, theme: &ColorTheme, selected: bool) -> (Cell<'
                     }
                     (None, None) => match info.pct_weekly() {
                         Some(ratio) => {
-                            let bar = progress_bar(ratio, BAR_WIDTH);
                             let pct = ratio * 100.0;
-                            let text = format!("{} {:3.0}% mo", bar, pct);
+                            let remaining = (100.0 - pct).max(0.0);
+                            let bar = progress_bar((remaining / 100.0).clamp(0.0, 1.0), BAR_WIDTH);
+                            let text = format!("{} {:3.0}%left mo", bar, remaining);
                             (
                                 Cell::from(text).style(Style::default().fg(util_color(pct))),
                                 1,
@@ -315,9 +344,9 @@ fn build_row(info: &AppInfo, selected: bool, eur_per_usd: f64, theme: &ColorThem
 }
 
 fn quota_bar_cell(utilization: f64, window_label: &str) -> Cell<'static> {
-    let ratio = (utilization / 100.0).clamp(0.0, 1.0);
-    let bar = progress_bar(ratio, BAR_WIDTH);
-    let text = format!("{} {:3.0}% {}", bar, utilization, window_label);
+    let remaining = (100.0 - utilization).max(0.0);
+    let bar = progress_bar((remaining / 100.0).clamp(0.0, 1.0), BAR_WIDTH);
+    let text = format!("{} {:3.0}%left {}", bar, remaining, window_label);
     Cell::from(text).style(Style::default().fg(util_color(utilization)))
 }
 
@@ -325,10 +354,12 @@ fn dual_quota_cell(
     session: &crate::model::UtilizationWindow,
     week: &crate::model::UtilizationWindow,
 ) -> (Cell<'static>, u16) {
-    let bar1 = progress_bar((session.utilization / 100.0).clamp(0.0, 1.0), BAR_WIDTH);
-    let bar2 = progress_bar((week.utilization / 100.0).clamp(0.0, 1.0), BAR_WIDTH);
-    let line1 = format!("{} {:3.0}% {}", bar1, session.utilization, session.label);
-    let line2 = format!("{} {:3.0}% {}", bar2, week.utilization, week.label);
+    let rem1 = (100.0 - session.utilization).max(0.0);
+    let rem2 = (100.0 - week.utilization).max(0.0);
+    let bar1 = progress_bar((rem1 / 100.0).clamp(0.0, 1.0), BAR_WIDTH);
+    let bar2 = progress_bar((rem2 / 100.0).clamp(0.0, 1.0), BAR_WIDTH);
+    let line1 = format!("{} {:3.0}%left {}", bar1, rem1, session.label);
+    let line2 = format!("{} {:3.0}%left {}", bar2, rem2, week.label);
     let text = format!("{}\n{}", line1, line2);
     let max_util = session.utilization.max(week.utilization);
     (
@@ -352,8 +383,9 @@ fn multi_quota_cell(
     let text = capped
         .iter()
         .map(|u| {
-            let bar = progress_bar((u.utilization / 100.0).clamp(0.0, 1.0), BAR_WIDTH);
-            format!("{} {:3.0}% {}", bar, u.utilization, u.label)
+            let remaining = (100.0 - u.utilization).max(0.0);
+            let bar = progress_bar((remaining / 100.0).clamp(0.0, 1.0), BAR_WIDTH);
+            format!("{} {:3.0}%left {}", bar, remaining, u.label)
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -547,11 +579,12 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App, theme: &ColorTheme) {
                     } else {
                         theme.dim
                     };
+                    let remaining = (100.0 - u.utilization).max(0.0);
                     spans.push(Span::styled(
                         format!(
-                            "  {}:{:.0}% →{}",
+                            "  {}:{:.0}%left →{}",
                             u.label,
-                            u.utilization,
+                            remaining,
                             format_reset(Some(&u.resets_at))
                         ),
                         Style::default().fg(color),
@@ -763,7 +796,12 @@ pub fn render_once_stdout(infos: &[AppInfo], eur_per_usd: f64) {
     );
     println!("{}", "─".repeat(92));
 
+    let mut desktop_header_done = false;
     for info in infos {
+        if crate::adapters::is_desktop(info.id) && !desktop_header_done {
+            desktop_header_done = true;
+            println!("── Desktop (ssh) {}", "─".repeat(76));
+        }
         match &info.status {
             AppStatus::Active {
                 today,
