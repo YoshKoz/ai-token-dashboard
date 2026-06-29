@@ -35,7 +35,9 @@ pub struct ClaudeCodeAdapter;
 #[derive(Deserialize)]
 struct ApiUsageWindow {
     utilization: f64,
-    resets_at: DateTime<Utc>,
+    // API may send null for scoped windows (e.g. seven_day_sonnet)
+    #[serde(default)]
+    resets_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Deserialize)]
@@ -43,8 +45,10 @@ struct ApiUsageResponse {
     five_hour: Option<ApiUsageWindow>,
     seven_day: Option<ApiUsageWindow>,
     extra_usage: Option<ExtraUsage>,
+    // Catch-all for scoped windows. Kept as raw Value because the response also
+    // carries non-window keys (`limits` array, `spend` object) that must not break decoding.
     #[serde(flatten)]
-    other_limits: HashMap<String, Option<ApiUsageWindow>>,
+    other_limits: HashMap<String, serde_json::Value>,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -435,24 +439,26 @@ async fn try_fetch_utilization() -> Result<UtilFetch> {
 
     let session = usage.five_hour.map(|w| UtilizationWindow {
         utilization: w.utilization,
-        resets_at: w.resets_at,
+        resets_at: w.resets_at.unwrap_or_else(Utc::now),
         label: "5h".to_string(),
     });
     let week = usage.seven_day.map(|w| UtilizationWindow {
         utilization: w.utilization,
-        resets_at: w.resets_at,
+        resets_at: w.resets_at.unwrap_or_else(Utc::now),
         label: "7d".to_string(),
     });
     let mut other_limits: Vec<NamedUtilizationWindow> = usage
         .other_limits
         .into_iter()
-        .filter_map(|(name, window)| {
-            let window = window?;
+        .filter_map(|(name, value)| {
+            // Non-window keys (limits array, spend object, nulls) fail to parse and are skipped.
+            let window: ApiUsageWindow = serde_json::from_value(value).ok()?;
+            let resets_at = window.resets_at?;
             Some(NamedUtilizationWindow {
                 label: claude_limit_label(&name),
                 window: UtilizationWindow {
                     utilization: window.utilization,
-                    resets_at: window.resets_at,
+                    resets_at,
                     label: claude_limit_label(&name),
                 },
             })
