@@ -144,8 +144,7 @@ fn find_quota_error(log_dir: &std::path::Path) -> Option<(DateTime<Utc>, String)
         // Use the last occurrence — most recent error has the most accurate reset time
         let last_line = content
             .lines()
-            .filter(|l| l.contains("RESOURCE_EXHAUSTED") && l.contains("Resets in"))
-            .last()?;
+            .rfind(|l| l.contains("RESOURCE_EXHAUSTED") && l.contains("Resets in"))?;
 
         let caps = re.captures(last_line)?;
         let hours: u64 = caps

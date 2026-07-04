@@ -200,9 +200,7 @@ impl Adapter for ClaudeCodeAdapter {
         }
 
         // Prefer API-based confidence when utilization is available
-        let confidence = if session_util.is_some() {
-            Confidence::High
-        } else if !today.is_empty() || !month.is_empty() {
+        let confidence = if session_util.is_some() || !today.is_empty() || !month.is_empty() {
             Confidence::High
         } else {
             Confidence::Medium

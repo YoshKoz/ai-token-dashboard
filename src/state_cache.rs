@@ -53,7 +53,7 @@ pub fn save(infos: &[AppInfo], eur_per_usd: f64) {
 
 /// Applies persisted state onto freshly constructed AppInfo list.
 /// Returns the eur_per_usd from cache (0.0 if unavailable).
-pub fn restore(infos: &mut Vec<AppInfo>) -> f64 {
+pub fn restore(infos: &mut [AppInfo]) -> f64 {
     let Some(path) = cache_path() else { return 0.0 };
     let Ok(content) = std::fs::read_to_string(&path) else {
         return 0.0;

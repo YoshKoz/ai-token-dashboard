@@ -268,7 +268,9 @@ fn build_row(info: &AppInfo, selected: bool, eur_per_usd: f64, theme: &ColorThem
     let (quota_cell, height) = quota_cell_for(info, theme, selected);
 
     match &info.status {
-        AppStatus::Active { today, month, .. } => {
+        AppStatus::Active {
+            today: _, month, ..
+        } => {
             let tokens_cell = match month.as_ref().map(|m| m.total()) {
                 Some(t) if t > 0 => {
                     Cell::from(fmt_tokens(t)).style(Style::default().fg(Color::White))
@@ -304,16 +306,7 @@ fn build_row(info: &AppInfo, selected: bool, eur_per_usd: f64, theme: &ColorThem
             let reset_cell = match resets_at {
                 Some(t) => Cell::from(format_reset(Some(&t)))
                     .style(Style::default().fg(theme.dim_fg(selected))),
-                None => {
-                    // Check for today token data even without quota reset
-                    let has_tokens = today.as_ref().map(|t| !t.is_empty()).unwrap_or(false)
-                        || month.as_ref().map(|m| !m.is_empty()).unwrap_or(false);
-                    if has_tokens {
-                        dash()
-                    } else {
-                        dash()
-                    }
-                }
+                None => dash(),
             };
 
             Row::new(vec![
@@ -791,8 +784,8 @@ fn render_help(f: &mut Frame, area: Rect) {
 
 pub fn render_once_stdout(infos: &[AppInfo], eur_per_usd: f64) {
     println!(
-        "{:<16} {:<24} {:<12} {:<8} {:<14} {}",
-        "Tool", "Quota", "Tokens/mo", "Cost", "Plan", "Resets"
+        "{:<16} {:<24} {:<12} {:<8} {:<14} Resets",
+        "Tool", "Quota", "Tokens/mo", "Cost", "Plan"
     );
     println!("{}", "─".repeat(92));
 

@@ -31,6 +31,12 @@ pub struct Registry {
     adapters: Vec<Arc<dyn Adapter>>,
 }
 
+impl Default for Registry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Registry {
     pub fn new() -> Self {
         Registry {
