@@ -158,8 +158,6 @@ fn build_status_from_usage(
 
     let msg = if max_requests.is_none() && gpt4.num_requests > 0 {
         format!("{}req used (limit unknown)", gpt4.num_requests)
-    } else if max_requests.is_none() {
-        String::new()
     } else {
         String::new()
     };

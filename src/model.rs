@@ -70,7 +70,7 @@ fn default_window_label() -> String {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[allow(dead_code)]
+#[allow(dead_code, clippy::large_enum_variant)]
 pub enum AppStatus {
     Active {
         today: Option<TokenBreakdown>,

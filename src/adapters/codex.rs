@@ -13,13 +13,13 @@ use crate::config::AppConfig;
 use crate::model::{AppInfo, AppStatus, Confidence, TokenBreakdown, UtilizationWindow};
 
 // In-process cache for /status scrape results
-static STATUS_CACHE: Mutex<
-    Option<(
-        Instant,
-        Option<UtilizationWindow>,
-        Option<UtilizationWindow>,
-    )>,
-> = Mutex::new(None);
+type StatusCacheData = Option<(
+    Instant,
+    Option<UtilizationWindow>,
+    Option<UtilizationWindow>,
+)>;
+
+static STATUS_CACHE: Mutex<StatusCacheData> = Mutex::new(None);
 const STATUS_CACHE_TTL: Duration = Duration::from_secs(300); // 5 min
 const STATUS_FILE_CACHE_TTL: Duration = Duration::from_secs(300);
 
