@@ -8,6 +8,7 @@ fn ollama_parse_tags_response() {
     #[derive(serde::Deserialize)]
     struct OllamaModel {
         name: Option<String>,
+        #[allow(dead_code)]
         model: Option<String>,
     }
     let resp: TagsResponse = serde_json::from_str(json).unwrap();
@@ -24,6 +25,7 @@ fn ollama_parse_ps_response() {
     }
     #[derive(serde::Deserialize)]
     struct OllamaModel {
+        #[allow(dead_code)]
         name: Option<String>,
     }
     let resp: PsResponse = serde_json::from_str(json).unwrap();
