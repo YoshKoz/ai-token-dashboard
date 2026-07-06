@@ -89,16 +89,20 @@ struct DesktopUsage {
 }
 
 /// Identity probe: dump Claude creds + detect installed CLIs.
+/// wrapped in `cmd /c` so that PowerShell (the default SSH shell on modern Windows)
+/// doesn't mangle `&`, `|`, or `%USERPROFILE%` before forwarding to cmd.exe.
 async fn probe() -> anyhow::Result<Vec<AppInfo>> {
-    let remote = "type \"%USERPROFILE%\\.claude\\.credentials.json\" & \
+    let remote = "cmd /c \"type \\\"%USERPROFILE%\\.claude\\.credentials.json\\\" & \
                   echo ===MARK=== & \
-                  where claude opencode codex gemini llama-server";
+                  where claude opencode codex gemini llama-server\"";
     let mut args = ssh_base_args();
     args.push(remote.to_string());
-    let out = tokio::process::Command::new("ssh")
-        .args(args)
-        .output()
-        .await?;
+    let out = tokio::time::timeout(
+        Duration::from_secs(15),
+        tokio::process::Command::new("ssh").args(args).output(),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("ssh probe timed out (15s)"))??;
 
     if !out.status.success() && out.stdout.is_empty() {
         anyhow::bail!(
@@ -241,10 +245,12 @@ fn period_starts_ms() -> (i64, i64) {
 async fn ssh(remote: &str) -> anyhow::Result<String> {
     let mut args = ssh_base_args();
     args.push(remote.to_string());
-    let out = tokio::process::Command::new("ssh")
-        .args(args)
-        .output()
-        .await?;
+    let out = tokio::time::timeout(
+        Duration::from_secs(20),
+        tokio::process::Command::new("ssh").args(args).output(),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("ssh command timed out (20s)"))??;
 
     if !out.status.success() {
         anyhow::bail!(
@@ -277,32 +283,70 @@ fn ssh_base_args() -> Vec<String> {
 
 async fn fetch_opencode_usage() -> anyhow::Result<Option<DesktopUsage>> {
     let (today_start_ms, month_start_ms) = period_starts_ms();
-    let sql = format!(
-        "SELECT \
-         COALESCE(SUM(CASE WHEN time_created >= {today_start_ms} THEN tokens_input + tokens_reasoning ELSE 0 END),0), \
-         COALESCE(SUM(CASE WHEN time_created >= {today_start_ms} THEN tokens_output ELSE 0 END),0), \
-         COALESCE(SUM(CASE WHEN time_created >= {today_start_ms} THEN tokens_cache_write ELSE 0 END),0), \
-         COALESCE(SUM(CASE WHEN time_created >= {today_start_ms} THEN tokens_cache_read ELSE 0 END),0), \
-         COALESCE(SUM(CASE WHEN time_created >= {today_start_ms} THEN cost ELSE 0 END),0), \
-         COALESCE(SUM(tokens_input + tokens_reasoning),0), \
-         COALESCE(SUM(tokens_output),0), \
-         COALESCE(SUM(tokens_cache_write),0), \
-         COALESCE(SUM(tokens_cache_read),0), \
-         COALESCE(SUM(cost),0) \
-         FROM session WHERE time_created >= {month_start_ms};"
+    let script = format!(
+        r#"
+import json, sqlite3, os
+db = os.path.expanduser('~/.local/share/opencode/opencode.db')
+ts = {today_start_ms}
+ms = {month_start_ms}
+inp, out, cw, cr, co = 0, 0, 0, 0, 0.0
+inp_m, out_m, cw_m, cr_m, co_m = 0, 0, 0, 0, 0.0
+try:
+    c = sqlite3.connect(db)
+    for row in c.execute('SELECT time_created,tokens_input,tokens_reasoning,tokens_output,tokens_cache_write,tokens_cache_read,cost FROM session WHERE time_created >= ?', (ms,)):
+        ti, tr, to, tcw, tcr = row[1] or 0, row[2] or 0, row[3] or 0, row[4] or 0, row[5] or 0
+        t = ti + tr; tc = row[6] or 0.0
+        inp_m += t; out_m += to; cw_m += tcw; cr_m += tcr; co_m += tc
+        if row[0] >= ts:
+            inp += t; out += to; cw += tcw; cr += tcr; co += tc
+except Exception:
+    print('')
+    exit(0)
+print(json.dumps({{'today':[inp,out,cw,cr,co],'month':[inp_m,out_m,cw_m,cr_m,co_m]}}))
+"#,
     );
     let remote = format!(
-        "sqlite3 -separator \"|\" \"%USERPROFILE%\\.local\\share\\opencode\\opencode.db\" \"{sql}\""
+        "py -c \"exec(bytes.fromhex('{}').decode())\"",
+        hex_encode(script.as_bytes())
     );
     let stdout = ssh(&remote).await?;
-    let fields: Vec<&str> = stdout.trim().split('|').collect();
-    if fields.len() != 10 {
-        anyhow::bail!("unexpected OpenCode sqlite output: {}", stdout.trim());
+    let line = stdout.trim();
+    if line.is_empty() {
+        return Ok(None);
     }
+    let v: serde_json::Value = serde_json::from_str(line)?;
+    let today_arr = v["today"].as_array().and_then(|a| {
+        if a.len() >= 5 {
+            Some(TokenBreakdown {
+                input: a[0].as_u64().unwrap_or(0),
+                output: a[1].as_u64().unwrap_or(0),
+                cache_creation: a[2].as_u64().unwrap_or(0),
+                cache_read: a[3].as_u64().unwrap_or(0),
+                cost_usd: a[4].as_f64().unwrap_or(0.0),
+                cost_exact: true,
+            })
+        } else {
+            None
+        }
+    }).unwrap_or_default();
+    let month_arr = v["month"].as_array().and_then(|a| {
+        if a.len() >= 5 {
+            Some(TokenBreakdown {
+                input: a[0].as_u64().unwrap_or(0),
+                output: a[1].as_u64().unwrap_or(0),
+                cache_creation: a[2].as_u64().unwrap_or(0),
+                cache_read: a[3].as_u64().unwrap_or(0),
+                cost_usd: a[4].as_f64().unwrap_or(0.0),
+                cost_exact: true,
+            })
+        } else {
+            None
+        }
+    }).unwrap_or_default();
 
     Ok(Some(DesktopUsage {
-        today: breakdown_from_fields(&fields[0..5], true)?,
-        month: breakdown_from_fields(&fields[5..10], true)?,
+        today: if today_arr.is_empty() { TokenBreakdown::default() } else { today_arr },
+        month: if month_arr.is_empty() { TokenBreakdown::default() } else { month_arr },
         source: format!("ssh {SSH_HOST} ~/.local/share/opencode/opencode.db"),
         confidence: Confidence::High,
     }))
@@ -310,30 +354,42 @@ async fn fetch_opencode_usage() -> anyhow::Result<Option<DesktopUsage>> {
 
 async fn fetch_codex_usage() -> anyhow::Result<Option<DesktopUsage>> {
     let (today_start_ms, month_start_ms) = period_starts_ms();
-    let sql = format!(
-        "SELECT \
-         COALESCE(SUM(CASE WHEN COALESCE(created_at_ms, created_at * 1000) >= {today_start_ms} THEN tokens_used ELSE 0 END),0), \
-         COALESCE(SUM(tokens_used),0) \
-         FROM threads \
-         WHERE COALESCE(created_at_ms, created_at * 1000) >= {month_start_ms} AND tokens_used > 0;"
+    let script = format!(
+        r#"
+import json, sqlite3, os
+db = os.path.expanduser('~/.codex/state_5.sqlite')
+if not os.path.isfile(db):
+    print('')
+    exit(0)
+ts = {today_start_ms}
+ms = {month_start_ms}
+try:
+    c = sqlite3.connect(db)
+    row = c.execute('SELECT COALESCE(SUM(CASE WHEN COALESCE(created_at_ms, created_at * 1000) >= ? THEN tokens_used ELSE 0 END),0), COALESCE(SUM(tokens_used),0) FROM threads WHERE COALESCE(created_at_ms, created_at * 1000) >= ? AND tokens_used > 0', (ts, ms)).fetchone()
+    if row:
+        print(json.dumps({{'today':row[0],'month':row[1]}}))
+    else:
+        print('')
+except Exception:
+    print('')
+"#,
     );
     let remote = format!(
-        "cmd /c if exist \"%USERPROFILE%\\.codex\\state_5.sqlite\" \
-         (sqlite3 -separator \"|\" \"%USERPROFILE%\\.codex\\state_5.sqlite\" \"{sql}\")"
+        "py -c \"exec(bytes.fromhex('{}').decode())\"",
+        hex_encode(script.as_bytes())
     );
     let stdout = ssh(&remote).await?;
     let line = stdout.trim();
     if line.is_empty() {
         return Ok(None);
     }
-    let fields: Vec<&str> = line.split('|').collect();
-    if fields.len() != 2 {
-        anyhow::bail!("unexpected Codex sqlite output: {line}");
-    }
+    let v: serde_json::Value = serde_json::from_str(line)?;
+    let today_val = v["today"].as_u64().unwrap_or(0);
+    let month_val = v["month"].as_u64().unwrap_or(0);
 
     Ok(Some(DesktopUsage {
         today: TokenBreakdown {
-            input: fields[0].parse()?,
+            input: today_val,
             output: 0,
             cache_creation: 0,
             cache_read: 0,
@@ -341,7 +397,7 @@ async fn fetch_codex_usage() -> anyhow::Result<Option<DesktopUsage>> {
             cost_exact: false,
         },
         month: TokenBreakdown {
-            input: fields[1].parse()?,
+            input: month_val,
             output: 0,
             cache_creation: 0,
             cache_read: 0,
@@ -430,7 +486,7 @@ print(json.dumps({{'today': today, 'month': month}}))
 "#
     );
     let remote = format!(
-        "py -3 -c \"exec(bytes.fromhex('{}').decode())\"",
+        "py -c \"exec(bytes.fromhex('{}').decode())\"",
         hex_encode(script.as_bytes())
     );
     let stdout = ssh(&remote).await?;

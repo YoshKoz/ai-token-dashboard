@@ -1,5 +1,9 @@
 use chrono::{DateTime, Utc};
 
+/// Default daily token budget (100M tokens/day) used when no explicit daily_limit
+/// is configured. This provides a progress bar for tools without API quota windows.
+pub const DAILY_DEFAULT: u64 = 100_000_000;
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TokenBreakdown {
     pub input: u64,
@@ -130,6 +134,33 @@ impl AppInfo {
             }
         }
         None
+    }
+
+    /// Daily usage ratio: today's tokens / daily_limit (or DAILY_DEFAULT if unset).
+    pub fn pct_daily(&self) -> Option<f64> {
+        if let AppStatus::Active { today: Some(t), .. } = &self.status {
+            let n = t.total();
+            if n == 0 {
+                return None;
+            }
+            let limit = self.daily_limit.unwrap_or(DAILY_DEFAULT);
+            if limit == 0 {
+                return None;
+            }
+            Some((n as f64 / limit as f64).min(1.0))
+        } else {
+            None
+        }
+    }
+
+    /// Today's token count for display labels.
+    pub fn today_total(&self) -> Option<u64> {
+        if let AppStatus::Active { today: Some(t), .. } = &self.status {
+            let n = t.total();
+            if n > 0 { Some(n) } else { None }
+        } else {
+            None
+        }
     }
 }
 

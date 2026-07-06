@@ -2,7 +2,7 @@ use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Cell, Clear, Paragraph, Row, Table, TableState},
+    widgets::{Block, BorderType, Borders, Cell, Clear, Paragraph, Row, Table, TableState, Wrap},
     Frame,
 };
 
@@ -156,10 +156,10 @@ fn render_table(f: &mut Frame, area: Rect, app: &App, theme: &ColorTheme) {
     };
 
     let widths = [
-        Constraint::Length(14),
+        Constraint::Length(17),
         Constraint::Min(22),
         Constraint::Length(12),
-        Constraint::Length(8),
+        Constraint::Length(10),
         Constraint::Length(13),
         Constraint::Length(12),
     ];
@@ -191,12 +191,13 @@ fn render_table(f: &mut Frame, area: Rect, app: &App, theme: &ColorTheme) {
 
 /// A non-selectable bar separating the local tools from the remote desktop group.
 fn group_separator_row(theme: &ColorTheme) -> Row<'static> {
-    let label = Cell::from("── Desktop (ssh) ──").style(
+    let label = Cell::from("─ Desktop (ssh) ─").style(
         Style::default()
             .fg(Color::Cyan)
             .add_modifier(Modifier::BOLD),
     );
-    let fill = || Cell::from("").style(Style::default().fg(theme.separator));
+    // Extend the rule across the remaining columns so it reads as one full-width line.
+    let fill = || Cell::from("─".repeat(40)).style(Style::default().fg(theme.separator));
     Row::new(vec![label, fill(), fill(), fill(), fill(), fill()]).height(1)
 }
 
@@ -230,13 +231,24 @@ fn quota_cell_for(info: &AppInfo, theme: &ColorTheme, selected: bool) -> (Cell<'
                                 1,
                             )
                         }
-                        None => {
-                            let text = usage_text(today.as_ref(), month.as_ref());
-                            (
-                                Cell::from(text).style(Style::default().fg(theme.dim_fg(selected))),
-                                1,
-                            )
-                        }
+                        None => match (info.pct_daily(), info.today_total()) {
+                            (Some(ratio), Some(n)) => {
+                                let pct = ratio * 100.0;
+                                let bar = progress_bar(ratio, BAR_WIDTH);
+                                let text = format!("{} {:3.0}% {:>8}", bar, pct, fmt_tokens(n));
+                                (
+                                    Cell::from(text).style(Style::default().fg(util_color(pct))),
+                                    1,
+                                )
+                            }
+                            _ => {
+                                let text = usage_text(today.as_ref(), month.as_ref());
+                                (
+                                    Cell::from(text).style(Style::default().fg(theme.dim_fg(selected))),
+                                    1,
+                                )
+                            }
+                        },
                     },
                 }
             }
@@ -613,6 +625,7 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App, theme: &ColorTheme) {
     };
     let para = Paragraph::new(text)
         .block(Block::default().borders(Borders::NONE))
+        .wrap(Wrap { trim: true })
         .style(Style::default());
     f.render_widget(para, area);
 }
@@ -824,7 +837,14 @@ pub fn render_once_stdout(infos: &[AppInfo], eur_per_usd: f64) {
                 } else {
                     let q = quota_text(session_util.as_ref(), week_util.as_ref());
                     if q == "─" {
-                        usage_text(today.as_ref(), month.as_ref())
+                        match (info.pct_daily(), info.today_total()) {
+                            (Some(ratio), Some(n)) => {
+                                let pct = ratio * 100.0;
+                                let bar = progress_bar(ratio, 8);
+                                format!("{} {:3.0}% {}", bar, pct, fmt_tokens(n))
+                            }
+                            _ => usage_text(today.as_ref(), month.as_ref()),
+                        }
                     } else {
                         q
                     }
