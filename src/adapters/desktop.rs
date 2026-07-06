@@ -315,38 +315,52 @@ print(json.dumps({{'today':[inp,out,cw,cr,co],'month':[inp_m,out_m,cw_m,cr_m,co_
         return Ok(None);
     }
     let v: serde_json::Value = serde_json::from_str(line)?;
-    let today_arr = v["today"].as_array().and_then(|a| {
-        if a.len() >= 5 {
-            Some(TokenBreakdown {
-                input: a[0].as_u64().unwrap_or(0),
-                output: a[1].as_u64().unwrap_or(0),
-                cache_creation: a[2].as_u64().unwrap_or(0),
-                cache_read: a[3].as_u64().unwrap_or(0),
-                cost_usd: a[4].as_f64().unwrap_or(0.0),
-                cost_exact: true,
-            })
-        } else {
-            None
-        }
-    }).unwrap_or_default();
-    let month_arr = v["month"].as_array().and_then(|a| {
-        if a.len() >= 5 {
-            Some(TokenBreakdown {
-                input: a[0].as_u64().unwrap_or(0),
-                output: a[1].as_u64().unwrap_or(0),
-                cache_creation: a[2].as_u64().unwrap_or(0),
-                cache_read: a[3].as_u64().unwrap_or(0),
-                cost_usd: a[4].as_f64().unwrap_or(0.0),
-                cost_exact: true,
-            })
-        } else {
-            None
-        }
-    }).unwrap_or_default();
+    let today_arr = v["today"]
+        .as_array()
+        .and_then(|a| {
+            if a.len() >= 5 {
+                Some(TokenBreakdown {
+                    input: a[0].as_u64().unwrap_or(0),
+                    output: a[1].as_u64().unwrap_or(0),
+                    cache_creation: a[2].as_u64().unwrap_or(0),
+                    cache_read: a[3].as_u64().unwrap_or(0),
+                    cost_usd: a[4].as_f64().unwrap_or(0.0),
+                    cost_exact: true,
+                })
+            } else {
+                None
+            }
+        })
+        .unwrap_or_default();
+    let month_arr = v["month"]
+        .as_array()
+        .and_then(|a| {
+            if a.len() >= 5 {
+                Some(TokenBreakdown {
+                    input: a[0].as_u64().unwrap_or(0),
+                    output: a[1].as_u64().unwrap_or(0),
+                    cache_creation: a[2].as_u64().unwrap_or(0),
+                    cache_read: a[3].as_u64().unwrap_or(0),
+                    cost_usd: a[4].as_f64().unwrap_or(0.0),
+                    cost_exact: true,
+                })
+            } else {
+                None
+            }
+        })
+        .unwrap_or_default();
 
     Ok(Some(DesktopUsage {
-        today: if today_arr.is_empty() { TokenBreakdown::default() } else { today_arr },
-        month: if month_arr.is_empty() { TokenBreakdown::default() } else { month_arr },
+        today: if today_arr.is_empty() {
+            TokenBreakdown::default()
+        } else {
+            today_arr
+        },
+        month: if month_arr.is_empty() {
+            TokenBreakdown::default()
+        } else {
+            month_arr
+        },
         source: format!("ssh {SSH_HOST} ~/.local/share/opencode/opencode.db"),
         confidence: Confidence::High,
     }))

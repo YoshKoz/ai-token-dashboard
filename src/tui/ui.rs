@@ -244,7 +244,8 @@ fn quota_cell_for(info: &AppInfo, theme: &ColorTheme, selected: bool) -> (Cell<'
                             _ => {
                                 let text = usage_text(today.as_ref(), month.as_ref());
                                 (
-                                    Cell::from(text).style(Style::default().fg(theme.dim_fg(selected))),
+                                    Cell::from(text)
+                                        .style(Style::default().fg(theme.dim_fg(selected))),
                                     1,
                                 )
                             }

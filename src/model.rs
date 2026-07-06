@@ -157,7 +157,11 @@ impl AppInfo {
     pub fn today_total(&self) -> Option<u64> {
         if let AppStatus::Active { today: Some(t), .. } = &self.status {
             let n = t.total();
-            if n > 0 { Some(n) } else { None }
+            if n > 0 {
+                Some(n)
+            } else {
+                None
+            }
         } else {
             None
         }
