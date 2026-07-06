@@ -518,17 +518,6 @@ print(json.dumps({{'today': today, 'month': month}}))
     }))
 }
 
-fn breakdown_from_fields(fields: &[&str], cost_exact: bool) -> anyhow::Result<TokenBreakdown> {
-    Ok(TokenBreakdown {
-        input: fields[0].parse()?,
-        output: fields[1].parse()?,
-        cache_creation: fields[2].parse()?,
-        cache_read: fields[3].parse()?,
-        cost_usd: fields[4].parse()?,
-        cost_exact,
-    })
-}
-
 fn gemini_breakdown(vals: [u64; 4]) -> TokenBreakdown {
     TokenBreakdown {
         input: vals[0],
