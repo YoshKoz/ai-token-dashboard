@@ -375,13 +375,41 @@ fn write_file_cache(
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let retry_not_before = retry_after_secs.map(|s| now_secs + s);
+
+    // A failed fetch (session/week both None) must not overwrite the last known
+    // good windows — otherwise a single 429 blanks the bars until the backoff
+    // expires. Preserve previous values; they're marked stale by fetched_at.
+    let (session, week, extra_usage, other_limits) = if session.is_none() && week.is_none() {
+        match std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|c| serde_json::from_str::<FileCacheEntry>(&c).ok())
+        {
+            Some(prev) if prev.session.is_some() || prev.week.is_some() => {
+                (prev.session, prev.week, prev.extra_usage, prev.other_limits)
+            }
+            _ => (
+                session.clone(),
+                week.clone(),
+                extra_usage.clone(),
+                other_limits.to_vec(),
+            ),
+        }
+    } else {
+        (
+            session.clone(),
+            week.clone(),
+            extra_usage.clone(),
+            other_limits.to_vec(),
+        )
+    };
+
     let entry = FileCacheEntry {
         fetched_at_secs: now_secs,
         retry_not_before,
-        session: session.clone(),
-        week: week.clone(),
-        extra_usage: extra_usage.clone(),
-        other_limits: other_limits.to_vec(),
+        session,
+        week,
+        extra_usage,
+        other_limits,
     };
     if let Ok(json) = serde_json::to_string(&entry) {
         let _ = std::fs::write(&path, json);
@@ -392,6 +420,94 @@ fn write_file_cache(
 #[error("rate limited (retry after {retry_after_secs}s)")]
 struct RateLimitError {
     retry_after_secs: u64,
+}
+
+const CLAUDE_OAUTH_CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
+const CLAUDE_TOKEN_URL: &str = "https://api.anthropic.com/v1/oauth/token";
+
+async fn get_usage(client: &reqwest::Client, token: &str) -> reqwest::Result<reqwest::Response> {
+    client
+        .get("https://api.anthropic.com/api/oauth/usage")
+        .header("Authorization", format!("Bearer {token}"))
+        .send()
+        .await
+}
+
+/// Rotate the OAuth token via the stored refresh token (the same flow Claude
+/// Code runs on startup) and persist the new pair atomically into
+/// ~/.claude/.credentials.json, preserving all other fields (mcpOAuth etc.).
+/// Returns the new access token.
+///
+/// NOTE: the server rotates the refresh token on every call and invalidates
+/// the old one immediately — the new pair MUST be written back before the
+/// process exits, or the account needs an interactive `claude` login.
+async fn refresh_oauth_token(creds_path: &std::path::Path) -> Result<String> {
+    let content = tokio::fs::read_to_string(creds_path).await?;
+    let mut v: serde_json::Value = serde_json::from_str(&content)?;
+    let refresh_token = v
+        .pointer("/claudeAiOauth/refreshToken")
+        .and_then(|t| t.as_str())
+        .map(str::to_owned)
+        .ok_or_else(|| anyhow::anyhow!("no refresh token in credentials file"))?;
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .build()?;
+    let resp = client
+        .post(CLAUDE_TOKEN_URL)
+        .json(&serde_json::json!({
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_token,
+            "client_id": CLAUDE_OAUTH_CLIENT_ID,
+        }))
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        anyhow::bail!("token refresh failed: HTTP {}", resp.status());
+    }
+    let r: serde_json::Value = resp.json().await?;
+    let access_token = r
+        .get("access_token")
+        .and_then(|t| t.as_str())
+        .map(str::to_owned)
+        .ok_or_else(|| anyhow::anyhow!("refresh response missing access_token"))?;
+
+    let now_ms = Utc::now().timestamp_millis();
+    let oauth = v
+        .get_mut("claudeAiOauth")
+        .ok_or_else(|| anyhow::anyhow!("claudeAiOauth block missing"))?;
+    if let Some(obj) = oauth.as_object_mut() {
+        obj.insert(
+            "accessToken".into(),
+            serde_json::Value::String(access_token.clone()),
+        );
+        if let Some(rt) = r.get("refresh_token").and_then(|t| t.as_str()) {
+            obj.insert("refreshToken".into(), rt.to_owned().into());
+        }
+        if let Some(secs) = r.get("expires_in").and_then(|t| t.as_i64()) {
+            obj.insert("expiresAt".into(), (now_ms + secs * 1000).into());
+        }
+        if let Some(secs) = r.get("refresh_token_expires_in").and_then(|t| t.as_i64()) {
+            obj.insert(
+                "refreshTokenExpiresAt".into(),
+                (now_ms + secs * 1000).into(),
+            );
+        }
+    }
+
+    // Atomic write with 0600 perms (credentials file).
+    let tmp = creds_path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(&v)?)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&tmp)?.permissions();
+        perms.set_mode(0o600);
+        std::fs::set_permissions(&tmp, perms)?;
+    }
+    std::fs::rename(&tmp, creds_path)?;
+
+    Ok(access_token)
 }
 
 async fn try_fetch_utilization() -> Result<UtilFetch> {
@@ -410,11 +526,15 @@ async fn try_fetch_utilization() -> Result<UtilFetch> {
         .timeout(Duration::from_secs(5))
         .build()?;
 
-    let resp = client
-        .get("https://api.anthropic.com/api/oauth/usage")
-        .header("Authorization", format!("Bearer {}", oauth.access_token))
-        .send()
-        .await?;
+    let mut resp = get_usage(&client, &oauth.access_token).await?;
+
+    // Access token expired — rotate via the stored refresh token, persist the
+    // new pair, and retry once with it.
+    if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+        tracing::debug!("claude oauth token expired, refreshing via refresh token");
+        let new_token = refresh_oauth_token(&creds_path).await?;
+        resp = get_usage(&client, &new_token).await?;
+    }
 
     if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
         let retry_after = resp

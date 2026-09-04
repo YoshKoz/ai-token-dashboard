@@ -76,7 +76,7 @@ pub async fn run(config: Config, registry: Arc<Registry>) -> Result<()> {
     // Fetch live EUR rate in background; fall back to cached
     let eur_rate_future = exchange_rate::eur_per_usd();
 
-    let (tx, rx) = watch::channel(initial);
+    let (tx, rx) = watch::channel(initial.clone());
     let (force_tx, mut force_rx) = tokio::sync::mpsc::channel::<()>(1);
 
     let eur_rate = match tokio::time::timeout(Duration::from_secs(3), eur_rate_future).await {
@@ -100,6 +100,7 @@ pub async fn run(config: Config, registry: Arc<Registry>) -> Result<()> {
     let _ = force_tx_init.try_send(());
 
     tokio::spawn(async move {
+        let mut last = initial;
         loop {
             let should_auto = refresh_secs > 0;
             tokio::select! {
@@ -112,11 +113,13 @@ pub async fn run(config: Config, registry: Arc<Registry>) -> Result<()> {
                 } => {}
                 _ = force_rx.recv() => {}
             }
+            let seed = std::mem::take(&mut last);
             let (infos, new_eur) = tokio::join!(
-                registry_bg.collect_all(&config_bg),
+                registry_bg.collect_all(&config_bg, seed, Some(tx_bg.clone())),
                 exchange_rate::eur_per_usd()
             );
             let _ = eur_tx.send(new_eur);
+            last = infos.clone();
             if tx_bg.send(infos).is_err() {
                 break;
             }
@@ -149,6 +152,9 @@ async fn event_loop(
     let mut app = App::new(refresh_secs, eur_per_usd);
     app.infos = rx.borrow_and_update().clone();
     app.last_refresh = Utc::now();
+    // Initial collect is kicked off before the loop — show it as in-flight
+    // instead of a misleading "just refreshed" timestamp.
+    app.refreshing = true;
 
     terminal.draw(|f| ui::render(f, &app))?;
 

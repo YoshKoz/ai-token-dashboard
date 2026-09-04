@@ -27,7 +27,7 @@ async fn parses_gemini_jsonl_tokens() {
     let mut today = ai_token_dashboard::model::TokenBreakdown::default();
     let mut month = ai_token_dashboard::model::TokenBreakdown::default();
 
-    for entry in walkdir::WalkDir::new(&dir.path().join(".gemini"))
+    for entry in walkdir::WalkDir::new(dir.path().join(".gemini"))
         .into_iter()
         .filter_map(|e| e.ok())
     {

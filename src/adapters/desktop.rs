@@ -88,18 +88,24 @@ struct DesktopUsage {
     confidence: Confidence,
 }
 
-/// Identity probe: dump Claude creds + detect installed CLIs.
-/// wrapped in `cmd /c` so that PowerShell (the default SSH shell on modern Windows)
-/// doesn't mangle `&`, `|`, or `%USERPROFILE%` before forwarding to cmd.exe.
+// Identity probe: dump Claude creds + detect installed CLIs.
+// wrapped in `cmd /c` so that PowerShell (the default SSH shell on modern Windows)
+// doesn't mangle `&`, `|`, or `%USERPROFILE%` before forwarding to cmd.exe.
+// NOTE: no quotes around the type path — escaped quotes get mangled by the
+// PowerShell→cmd handoff ("network path was not found"); %USERPROFILE%
+// (C:\Users\<name>) has no spaces, so unquoted is safe.
 async fn probe() -> anyhow::Result<Vec<AppInfo>> {
-    let remote = "cmd /c \"type \\\"%USERPROFILE%\\.claude\\.credentials.json\\\" & \
+    let remote = "cmd /c \"type %USERPROFILE%\\.claude\\.credentials.json & \
                   echo ===MARK=== & \
                   where claude opencode codex gemini llama-server\"";
     let mut args = ssh_base_args();
     args.push(remote.to_string());
     let out = tokio::time::timeout(
         Duration::from_secs(15),
-        tokio::process::Command::new("ssh").args(args).output(),
+        tokio::process::Command::new("ssh")
+            .kill_on_drop(true)
+            .args(args)
+            .output(),
     )
     .await
     .map_err(|_| anyhow::anyhow!("ssh probe timed out (15s)"))??;
@@ -119,10 +125,16 @@ async fn probe() -> anyhow::Result<Vec<AppInfo>> {
     let where_lower = where_part.to_lowercase();
 
     // Claude quota: parse token from creds, call usage API from the laptop.
+    // If the desktop token is missing/revoked/expired, fall back to the
+    // laptop's token for the same account (quota is account-wide).
     let claude_token = parse_token(creds_part);
-    let claude_util = match &claude_token {
+    let direct = match &claude_token {
         Some(tok) => fetch_claude_usage(tok).await.ok().flatten(),
         None => None,
+    };
+    let (claude_util, claude_note) = match direct {
+        Some(u) => (Some(u), String::new()),
+        None => try_laptop_claude_token(creds_part).await,
     };
     let opencode_usage = if where_lower.contains("opencode") {
         fetch_opencode_usage().await.ok().flatten()
@@ -165,6 +177,9 @@ async fn probe() -> anyhow::Result<Vec<AppInfo>> {
         };
 
         let status_message = match (&status, *id) {
+            (AppStatus::Active { .. }, "desktop_claude_code") if !claude_note.is_empty() => {
+                claude_note.clone()
+            }
             (AppStatus::Active { .. }, _) => String::new(),
             (AppStatus::InstalledNoSource, "desktop_codex") => {
                 "installed (remote state_5.sqlite not found)".to_string()
@@ -201,17 +216,11 @@ async fn probe() -> anyhow::Result<Vec<AppInfo>> {
 
 fn usage_status(installed: bool, usage: &Option<DesktopUsage>) -> AppStatus {
     if let Some(usage) = usage {
+        // Keep explicit zeros when the remote source exists but had no usage in
+        // the period — the row then shows today:0 / tokens 0 instead of "─".
         return AppStatus::Active {
-            today: if usage.today.is_empty() {
-                None
-            } else {
-                Some(usage.today.clone())
-            },
-            month: if usage.month.is_empty() {
-                None
-            } else {
-                Some(usage.month.clone())
-            },
+            today: Some(usage.today.clone()),
+            month: Some(usage.month.clone()),
             session_util: None,
             week_util: None,
             all_utils: vec![],
@@ -247,7 +256,10 @@ async fn ssh(remote: &str) -> anyhow::Result<String> {
     args.push(remote.to_string());
     let out = tokio::time::timeout(
         Duration::from_secs(20),
-        tokio::process::Command::new("ssh").args(args).output(),
+        tokio::process::Command::new("ssh")
+            .kill_on_drop(true)
+            .args(args)
+            .output(),
     )
     .await
     .map_err(|_| anyhow::anyhow!("ssh command timed out (20s)"))??;
@@ -537,6 +549,76 @@ fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
+/// Fall back to the laptop's Claude token when the desktop's own token is
+/// revoked/expired. Only applied when both creds belong to the same org —
+/// Claude quota windows are account-wide, so identical numbers would appear
+/// on either machine anyway.
+async fn try_laptop_claude_token(
+    desktop_creds_json: &str,
+) -> (Option<(UtilizationWindow, UtilizationWindow)>, String) {
+    let none = (None, String::new());
+    let desktop_org = serde_json::from_str::<serde_json::Value>(desktop_creds_json.trim())
+        .ok()
+        .and_then(|v| {
+            // organizationUuid is a top-level field in newer creds files;
+            // older ones nest it inside claudeAiOauth.
+            v.pointer("/organizationUuid")
+                .or_else(|| v.pointer("/claudeAiOauth/organizationUuid"))
+                .and_then(|u| u.as_str())
+                .map(str::to_owned)
+        });
+    let Some(desktop_org) = desktop_org else {
+        return none;
+    };
+    let Some(path) = dirs::home_dir().map(|h| h.join(".claude").join(".credentials.json")) else {
+        return none;
+    };
+    let Ok(content) = tokio::fs::read_to_string(&path).await else {
+        return none;
+    };
+    let v: serde_json::Value = serde_json::from_str(&content).unwrap_or_default();
+    let Some(tok) = v
+        .pointer("/claudeAiOauth/accessToken")
+        .and_then(|t| t.as_str())
+        .map(str::to_owned)
+    else {
+        return none;
+    };
+    // Prove same account: the laptop creds file has no organizationUuid, so
+    // fetch the profile and compare org uuids against the desktop creds.
+    let profile: serde_json::Value = async {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .ok()?;
+        client
+            .get("https://api.anthropic.com/api/oauth/profile")
+            .header("Authorization", format!("Bearer {tok}"))
+            .send()
+            .await
+            .ok()?
+            .json()
+            .await
+            .ok()
+    }
+    .await
+    .unwrap_or_default();
+    let laptop_org = profile
+        .pointer("/organization/uuid")
+        .and_then(|u| u.as_str());
+    if laptop_org != Some(desktop_org.as_str()) {
+        return none;
+    }
+    match fetch_claude_usage(&tok).await.ok().flatten() {
+        Some(u) => (
+            Some(u),
+            "desktop token revoked — re-login `claude` on desktop (quota via laptop, same account)"
+                .to_string(),
+        ),
+        None => none,
+    }
+}
+
 fn parse_token(creds_json: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(creds_json.trim()).ok()?;
     let oauth = v.get("claudeAiOauth")?;
@@ -550,6 +632,7 @@ fn parse_token(creds_json: &str) -> Option<String> {
     oauth
         .get("accessToken")
         .and_then(|t| t.as_str())
+        .filter(|t| !t.is_empty())
         .map(String::from)
 }
 

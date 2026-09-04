@@ -20,8 +20,10 @@ type StatusCacheData = Option<(
 )>;
 
 static STATUS_CACHE: Mutex<StatusCacheData> = Mutex::new(None);
-const STATUS_CACHE_TTL: Duration = Duration::from_secs(300); // 5 min
-const STATUS_FILE_CACHE_TTL: Duration = Duration::from_secs(300);
+// 15 min — the tmux scrape is the slowest adapter by far; quota windows
+// (5h/7d) barely move between scrapes, so don't re-drive the TUI constantly.
+const STATUS_CACHE_TTL: Duration = Duration::from_secs(900);
+const STATUS_FILE_CACHE_TTL: Duration = Duration::from_secs(900);
 
 pub struct CodexAdapter;
 
@@ -197,6 +199,7 @@ async fn scrape_codex_status() -> Result<(
 
     // Start codex in a detached tmux session
     tokio::process::Command::new("tmux")
+        .kill_on_drop(true)
         .args([
             "new-session",
             "-d",
@@ -216,6 +219,7 @@ async fn scrape_codex_status() -> Result<(
 
     // Always clean up
     let _ = tokio::process::Command::new("tmux")
+        .kill_on_drop(true)
         .args(["kill-session", "-t", &session])
         .output()
         .await;
@@ -230,21 +234,26 @@ async fn scrape_with_timeout(
     Option<UtilizationWindow>,
     Option<String>,
 )> {
-    // Wait for codex to be fully ready, dismissing the update prompt if it appears
-    let prompt_ready = tokio::time::timeout(Duration::from_secs(25), async {
+    // Wait for codex to be fully ready, dismissing the update prompt if it appears.
+    // Codex cold-start can take 30s+ to render; 60s gives it headroom.
+    //
+    // IMPORTANT: requiring the "Ask Codex" input-prompt line in addition to the
+    // banner is not cosmetic — if we type /status before the input is attached,
+    // the keys are lost and the pane can go blank (observed: empty pane for the
+    // whole wait window), so the scrape silently yields no quota data.
+    let prompt_ready = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let out = tmux_capture(session).await;
             // Dismiss "Update available" prompt by pressing 2 (Skip)
             if out.contains("Update available") && out.contains("Skip") {
-                let _ = tokio::process::Command::new("tmux")
-                    .args(["send-keys", "-t", session, "2", "Enter"])
-                    .output()
-                    .await;
+                let _ = tmux_send(session, "2").await;
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 continue;
             }
-            // Ready when main prompt is visible (any model name)
-            if out.contains("% left") || out.contains("/model to change") {
+            // Ready when the banner AND the input prompt are both rendered.
+            if (out.contains("% left") || out.contains("/model to change"))
+                && out.contains("Ask Codex")
+            {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -257,37 +266,62 @@ async fn scrape_with_timeout(
     }
 
     // Settle to ensure the prompt input is accepting commands
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
 
-    // Two separate send-keys calls — combining text + Enter in one call doesn't trigger the modal
-    let _ = tokio::process::Command::new("tmux")
-        .args(["send-keys", "-t", session, "/status"])
-        .output()
-        .await;
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    let _ = tokio::process::Command::new("tmux")
-        .args(["send-keys", "-t", session, "Enter"])
-        .output()
-        .await;
-
-    // Wait for the rate-limit lines to appear (look for ASCII text, not Unicode bars)
-    let status_output = tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            let out = tmux_capture(session).await;
-            if out.contains("% left") && out.contains("resets") {
-                return out;
-            }
-            tokio::time::sleep(Duration::from_millis(300)).await;
+    // /status is a local command; occasionally the first send lands before the
+    // input is attached and nothing happens (or the pane blanks). Retry a few
+    // times; each attempt is bounded so the whole scrape stays within the
+    // adapter timeout budget.
+    let mut last_err = anyhow::anyhow!("codex /status produced no output");
+    for attempt in 0..3 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
-    })
-    .await
-    .map_err(|_| anyhow::anyhow!("timeout waiting for /status output"))?;
+        let _ = tmux_send(session, "/status").await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let _ = tmux_send(session, "Enter").await;
 
-    parse_status_output(&status_output).map(|(s, w)| (s, w, parse_account_plan(&status_output)))
+        let wait = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let out = tmux_capture(session).await;
+                // /status accidentally submitted as a chat prompt — cancel it
+                // immediately so we don't burn tokens, then retry the command.
+                if out.contains("Esc to interrupt") {
+                    let _ = tmux_send(session, "Escape").await;
+                    anyhow::bail!("codex treated /status as a chat prompt");
+                }
+                if out.contains("% left") && out.contains("resets") {
+                    return Ok(out);
+                }
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+        })
+        .await;
+        match wait {
+            Ok(Ok(out)) => {
+                return parse_status_output(&out).map(|(s, w)| (s, w, parse_account_plan(&out)));
+            }
+            Ok(Err(e)) => last_err = e,
+            Err(_) => last_err = anyhow::anyhow!("timeout waiting for /status output"),
+        }
+    }
+
+    Err(last_err)
+}
+
+async fn tmux_send(session: &str, keys: &str) -> Result<()> {
+    tokio::process::Command::new("tmux")
+        .kill_on_drop(true)
+        .args(["send-keys", "-t", session, keys])
+        .output()
+        .await
+        .context("tmux send-keys failed")?;
+    Ok(())
 }
 
 async fn tmux_capture(session: &str) -> String {
     tokio::process::Command::new("tmux")
+        .kill_on_drop(true)
         .args(["capture-pane", "-t", session, "-p"])
         .output()
         .await

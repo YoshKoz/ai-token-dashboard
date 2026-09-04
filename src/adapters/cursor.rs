@@ -7,6 +7,7 @@ use serde::Deserialize;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::adapters::opencode_shared;
 use crate::adapters::Adapter;
 use crate::config::AppConfig;
 use crate::model::{AppInfo, AppStatus, Confidence, TokenBreakdown, UtilizationWindow};
@@ -42,7 +43,7 @@ impl Adapter for CursorAdapter {
             .ok()
             .map(|p| p.to_string_lossy().into_owned());
 
-        let version = detect_version(&binary).await;
+        let version = opencode_shared::detect_version(&binary).await;
         let state_db = state_db_path();
         let plan = state_db.as_ref().and_then(|p| {
             read_db_value(p, "cursorAuth/stripeMembershipType")
@@ -79,10 +80,16 @@ impl Adapter for CursorAdapter {
         let (month_tokens, all_utils, status_message) = if let Some(token) = access_token {
             match fetch_usage(&token).await {
                 Ok(usage) => build_status_from_usage(usage, plan.as_deref()),
-                Err(_) => (None, vec![], String::new()),
+                Err(e) => (
+                    None,
+                    vec![],
+                    format!(
+                        "usage API failed ({e:#}) — token likely expired; open the Cursor app once to refresh login"
+                    ),
+                ),
             }
         } else {
-            (None, vec![], "no auth token".to_string())
+            (None, vec![], "no auth token in state.vscdb".to_string())
         };
 
         Ok(AppInfo {
@@ -178,17 +185,6 @@ async fn fetch_usage(access_token: &str) -> Result<CursorUsageResponse> {
         anyhow::bail!("HTTP {}", resp.status());
     }
     Ok(resp.json::<CursorUsageResponse>().await?)
-}
-
-async fn detect_version(binary: &Option<String>) -> Option<String> {
-    let bin = binary.as_deref()?;
-    let out = tokio::process::Command::new(bin)
-        .arg("--version")
-        .output()
-        .await
-        .ok()?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    stdout.lines().next().map(|l| l.trim().to_string())
 }
 
 fn state_db_path() -> Option<PathBuf> {

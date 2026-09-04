@@ -115,8 +115,10 @@ impl Adapter for HermesAdapter {
             weekly_limit: cfg.weekly_limit_tokens,
             monthly_limit: cfg.monthly_limit_tokens,
             status: AppStatus::Active {
-                today: if today.is_empty() { None } else { Some(today) },
-                month: if month.is_empty() { None } else { Some(month) },
+                // Some(zeros) when the DB exists but has no usage in the period —
+                // shows today:0 / tokens 0 instead of an ambiguous "─".
+                today: Some(today),
+                month: Some(month),
                 session_util: None,
                 week_util: None,
                 all_utils: vec![],

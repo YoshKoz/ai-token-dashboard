@@ -48,7 +48,6 @@ fn parses_codex_thread_tokens_from_sqlite() {
         .query_map([month_start_ms], |r| Ok(r.get::<_, i64>(0)? as u64))
         .unwrap()
         .filter_map(|r| r.ok())
-        .map(|t| t)
         .sum();
 
     assert_eq!(total, 200);

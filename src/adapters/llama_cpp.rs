@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use async_trait::async_trait;
 use chrono::Utc;
 use std::time::Duration;
@@ -9,26 +9,36 @@ use crate::model::{AppInfo, AppStatus, Confidence, TokenBreakdown};
 
 pub struct LlamaCppAdapter;
 
-const BASE: &str = "http://127.0.0.1:8080";
+/// Candidate server ports: default 8080, plus the common alternative 8081.
+const PORTS: &[u16] = &[8080, 8081];
 
 struct Live {
+    base: String,
     model: Option<String>,
     prompt_tokens: u64,
     predicted_tokens: u64,
 }
 
 /// Pull live server state: model name from /props, token counters from /metrics.
+/// Probes each candidate port; the first one answering /props wins.
 async fn fetch_live() -> Result<Live> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(2))
         .build()?;
 
-    let props: serde_json::Value = client
-        .get(format!("{BASE}/props"))
-        .send()
-        .await?
-        .json()
-        .await?;
+    let mut props: Option<serde_json::Value> = None;
+    let mut base = String::new();
+    for port in PORTS {
+        let candidate = format!("http://127.0.0.1:{port}");
+        if let Ok(resp) = client.get(format!("{candidate}/props")).send().await {
+            if let Ok(p) = resp.json::<serde_json::Value>().await {
+                props = Some(p);
+                base = candidate;
+                break;
+            }
+        }
+    }
+    let props = props.context("no llama-server responding on 8080/8081")?;
 
     // model name lives in a couple of possible places depending on build
     let model = props
@@ -50,7 +60,7 @@ async fn fetch_live() -> Result<Live> {
 
     // /metrics is Prometheus text; counters are cumulative since server start
     let (mut prompt_tokens, mut predicted_tokens) = (0u64, 0u64);
-    if let Ok(resp) = client.get(format!("{BASE}/metrics")).send().await {
+    if let Ok(resp) = client.get(format!("{base}/metrics")).send().await {
         if let Ok(text) = resp.text().await {
             for line in text.lines() {
                 if let Some(rest) = line.strip_prefix("llamacpp:prompt_tokens_total ") {
@@ -63,6 +73,7 @@ async fn fetch_live() -> Result<Live> {
     }
 
     Ok(Live {
+        base,
         model,
         prompt_tokens,
         predicted_tokens,
@@ -120,12 +131,12 @@ impl Adapter for LlamaCppAdapter {
                 };
                 Ok(AppInfo {
                     status: AppStatus::Active {
-                        today: if today.is_empty() { None } else { Some(today) },
+                        today: Some(today),
                         month: None,
                         session_util: None,
                         week_util: None,
                         all_utils: vec![],
-                        source: format!("{BASE}/props + /metrics"),
+                        source: format!("{}/props + /metrics", live.base),
                         confidence: Confidence::Medium,
                     },
                     status_message: msg,

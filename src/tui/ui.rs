@@ -242,7 +242,14 @@ fn quota_cell_for(info: &AppInfo, theme: &ColorTheme, selected: bool) -> (Cell<'
                                 )
                             }
                             _ => {
-                                let text = usage_text(today.as_ref(), month.as_ref());
+                                // Active but nothing numeric to show: surface the
+                                // status message (e.g. Cursor's expired-token
+                                // note) instead of a bare dash.
+                                let text = if !info.status_message.is_empty() {
+                                    truncate_cells(&info.status_message, 44)
+                                } else {
+                                    usage_text(today.as_ref(), month.as_ref())
+                                };
                                 (
                                     Cell::from(text)
                                         .style(Style::default().fg(theme.dim_fg(selected))),
@@ -259,10 +266,17 @@ fn quota_cell_for(info: &AppInfo, theme: &ColorTheme, selected: bool) -> (Cell<'
                 .style(Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)),
             1,
         ),
-        AppStatus::InstalledNoSource => (
-            Cell::from("─ no data").style(Style::default().fg(theme.dim_fg(selected))),
-            1,
-        ),
+        AppStatus::InstalledNoSource => {
+            let text = if info.status_message.is_empty() {
+                "─ no data".to_string()
+            } else {
+                truncate_cells(&info.status_message, 44)
+            };
+            (
+                Cell::from(text).style(Style::default().fg(theme.dim_fg(selected))),
+                1,
+            )
+        }
         AppStatus::NotInstalled => (
             Cell::from("✗ not installed").style(Style::default().fg(Color::Red)),
             1,
@@ -285,9 +299,8 @@ fn build_row(info: &AppInfo, selected: bool, eur_per_usd: f64, theme: &ColorThem
             today: _, month, ..
         } => {
             let tokens_cell = match month.as_ref().map(|m| m.total()) {
-                Some(t) if t > 0 => {
-                    Cell::from(fmt_tokens(t)).style(Style::default().fg(Color::White))
-                }
+                // Show explicit 0 when the source exists but had no usage.
+                Some(t) => Cell::from(fmt_tokens(t)).style(Style::default().fg(Color::White)),
                 _ => dash(),
             };
 
@@ -844,6 +857,9 @@ pub fn render_once_stdout(infos: &[AppInfo], eur_per_usd: f64) {
                                 let bar = progress_bar(ratio, 8);
                                 format!("{} {:3.0}% {}", bar, pct, fmt_tokens(n))
                             }
+                            _ if !info.status_message.is_empty() => {
+                                truncate_cells(&info.status_message, 60)
+                            }
                             _ => usage_text(today.as_ref(), month.as_ref()),
                         }
                     } else {
@@ -878,7 +894,12 @@ pub fn render_once_stdout(infos: &[AppInfo], eur_per_usd: f64) {
                 );
             }
             AppStatus::InstalledNoSource => {
-                println!("{:<16} ─ no data", info.display_name);
+                let msg = if info.status_message.is_empty() {
+                    "─ no data".to_string()
+                } else {
+                    truncate_cells(&info.status_message, 60)
+                };
+                println!("{:<16} {}", info.display_name, msg);
             }
             AppStatus::NotInstalled => {
                 println!("{:<16} ✗ not installed", info.display_name);
@@ -911,28 +932,28 @@ fn quota_text(
     }
 }
 
+/// Collapse a status message to one line and cap its width for the narrow
+/// Quota column (the full text stays visible in the detail pane).
+fn truncate_cells(s: &str, max_chars: usize) -> String {
+    let flat: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= max_chars {
+        return flat;
+    }
+    let mut out: String = flat.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
 fn usage_text(
     today: Option<&crate::model::TokenBreakdown>,
     month: Option<&crate::model::TokenBreakdown>,
 ) -> String {
-    if let Some(t) = today.and_then(|t| {
-        let n = t.total();
-        if n > 0 {
-            Some(n)
-        } else {
-            None
-        }
-    }) {
-        format!("today:{}", fmt_tokens(t))
-    } else if let Some(m) = month.and_then(|m| {
-        let n = m.total();
-        if n > 0 {
-            Some(n)
-        } else {
-            None
-        }
-    }) {
-        format!("mo:{}", fmt_tokens(m))
+    // Sources with zero usage render explicit zeros (today:0) — an empty "─"
+    // is indistinguishable from a broken data source.
+    if let Some(t) = today {
+        format!("today:{}", fmt_tokens(t.total()))
+    } else if let Some(m) = month {
+        format!("mo:{}", fmt_tokens(m.total()))
     } else {
         "─".to_string()
     }

@@ -17,6 +17,8 @@ pub struct AppConfig {
     pub custom_log_paths: Vec<String>,
     /// Monthly subscription cost in EUR. When set, shown in cost column for subscription-based services.
     pub subscription_cost_eur: Option<f64>,
+    /// Monthly spend budget in USD for usage-budget quota bars (e.g. OpenCode Go).
+    pub monthly_budget_usd: Option<f64>,
 }
 
 impl Default for AppConfig {
@@ -31,6 +33,7 @@ impl Default for AppConfig {
             manual_month_tokens: None,
             custom_log_paths: vec![],
             subscription_cost_eur: None,
+            monthly_budget_usd: None,
         }
     }
 }

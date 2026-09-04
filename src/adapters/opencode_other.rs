@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{Local, Utc};
 use tokio::task;
 
 use crate::adapters::opencode_shared;
@@ -20,7 +20,7 @@ impl Adapter for OpenCodeOtherAdapter {
         let binary = which::which("opencode")
             .ok()
             .map(|p| p.to_string_lossy().into_owned());
-        let version = detect_version(&binary).await;
+        let version = opencode_shared::detect_version(&binary).await;
 
         let db_path = opencode_shared::find_db_path();
 
@@ -45,8 +45,13 @@ impl Adapter for OpenCodeOtherAdapter {
         let source = db_path.to_string_lossy().to_string();
         let (today_start_ms, month_start_ms) = opencode_shared::today_month_start_ms();
 
+        let db_for_query = db_path.clone();
         let (mut today, mut month) = task::spawn_blocking(move || {
-            opencode_shared::query_other_provider_sessions(&db_path, today_start_ms, month_start_ms)
+            opencode_shared::query_other_provider_sessions(
+                &db_for_query,
+                today_start_ms,
+                month_start_ms,
+            )
         })
         .await
         .context("spawn_blocking panicked")??;
@@ -74,6 +79,49 @@ impl Adapter for OpenCodeOtherAdapter {
 
         let is_empty = today.is_empty() && month.is_empty();
 
+        // Server-side rate-limit wall from the opencode log, if any — takes
+        // precedence so a live quota wall is never hidden behind token sums.
+        let hits = opencode_shared::recent_quota_hits(&db_path);
+        let is_other =
+            |h: &opencode_shared::QuotaHit| !opencode_shared::provider_is_known(&h.provider_id);
+        let active = opencode_shared::active_hit(&hits, is_other);
+
+        let status = if let Some(hit) = active {
+            AppStatus::QuotaExhausted {
+                reset_at: Some(hit.reset_at),
+                source: format!("opencode.log ({})", hit.session_id),
+            }
+        } else if is_empty {
+            AppStatus::InstalledNoSource
+        } else {
+            AppStatus::Active {
+                today: if today.is_empty() { None } else { Some(today) },
+                month: if month.is_empty() { None } else { Some(month) },
+                session_util: None,
+                week_util: None,
+                all_utils: vec![],
+                source,
+                confidence: Confidence::High,
+            }
+        };
+        let status_message = if let Some(hit) = active {
+            format!(
+                "rate-limited at {} — retrying",
+                hit.hit_at.with_timezone(&Local).format("%H:%M")
+            )
+        } else if is_empty {
+            "no sessions with custom providers".to_string()
+        } else {
+            opencode_shared::latest_hit(&hits, is_other)
+                .map(|h| {
+                    format!(
+                        "quota hit {} (recovered)",
+                        h.hit_at.with_timezone(&Local).format("%H:%M")
+                    )
+                })
+                .unwrap_or_default()
+        };
+
         Ok(AppInfo {
             id: "opencode_other",
             display_name: "OpenCode (Other)",
@@ -83,40 +131,11 @@ impl Adapter for OpenCodeOtherAdapter {
             daily_limit: cfg.daily_limit_tokens,
             weekly_limit: cfg.weekly_limit_tokens,
             monthly_limit: cfg.monthly_limit_tokens,
-            status: if is_empty {
-                AppStatus::InstalledNoSource
-            } else {
-                AppStatus::Active {
-                    today: if today.is_empty() { None } else { Some(today) },
-                    month: if month.is_empty() { None } else { Some(month) },
-                    session_util: None,
-                    week_util: None,
-                    all_utils: vec![],
-                    source,
-                    confidence: Confidence::High,
-                }
-            },
-            status_message: if is_empty {
-                "no sessions with custom providers".to_string()
-            } else {
-                String::new()
-            },
+            status,
+            status_message,
             plan: None,
             subscription_cost_eur: cfg.subscription_cost_eur,
             last_updated: Utc::now(),
         })
     }
-}
-
-async fn detect_version(binary: &Option<String>) -> Option<String> {
-    let bin = binary.as_deref()?;
-    let out = tokio::process::Command::new(bin)
-        .arg("--version")
-        .output()
-        .await
-        .ok()?;
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .next()
-        .map(|l| l.trim().to_string())
 }

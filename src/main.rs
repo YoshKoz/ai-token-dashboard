@@ -48,7 +48,7 @@ async fn main() -> Result<()> {
 
     if cli.once {
         let (infos, eur_rate) = tokio::join!(
-            registry.collect_all(&config),
+            registry.collect_all(&config, vec![], None),
             adapters::exchange_rate::eur_per_usd()
         );
         tui::ui::render_once_stdout(&infos, eur_rate);
@@ -58,7 +58,7 @@ async fn main() -> Result<()> {
     if cli.no_tui {
         loop {
             let (infos, eur_rate) = tokio::join!(
-                registry.collect_all(&config),
+                registry.collect_all(&config, vec![], None),
                 adapters::exchange_rate::eur_per_usd()
             );
             tui::ui::render_once_stdout(&infos, eur_rate);

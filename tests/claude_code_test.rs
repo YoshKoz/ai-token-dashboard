@@ -54,6 +54,7 @@ async fn test_today_tokens_summed() {
         manual_today_tokens: None,
         manual_month_tokens: None,
         subscription_cost_eur: None,
+        monthly_budget_usd: None,
     };
 
     let adapter = ClaudeCodeAdapter;
@@ -98,6 +99,7 @@ async fn test_monthly_excludes_prior_month() {
         manual_today_tokens: None,
         manual_month_tokens: None,
         subscription_cost_eur: None,
+        monthly_budget_usd: None,
     };
 
     let adapter = ClaudeCodeAdapter;
@@ -134,6 +136,7 @@ async fn test_malformed_lines_skipped() {
         manual_today_tokens: None,
         manual_month_tokens: None,
         subscription_cost_eur: None,
+        monthly_budget_usd: None,
     };
 
     let adapter = ClaudeCodeAdapter;

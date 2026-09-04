@@ -1,10 +1,15 @@
 use anyhow::Result;
 use async_trait::async_trait;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::task::JoinSet;
 
 use crate::config::{AppConfig, Config};
 use crate::model::AppInfo;
+
+/// Hard ceiling for a single adapter collect. Without this, one hung adapter
+/// (dead pipe, wedged SSH, blocked sqlite) stalls every refresh cycle forever.
+const ADAPTER_TIMEOUT: Duration = Duration::from_secs(150);
 
 pub mod antigravity;
 pub mod claude_code;
@@ -72,7 +77,16 @@ impl Registry {
         results
     }
 
-    pub async fn collect_all(&self, config: &Config) -> Vec<AppInfo> {
+    /// Collect all adapters. `seed` is the previous cycle's data (kept for rows
+    /// whose adapter hasn't reported yet); when `progress` is set, the merged
+    /// list is published after every adapter completes so the UI fills
+    /// row-by-row instead of waiting for the slowest adapter.
+    pub async fn collect_all(
+        &self,
+        config: &Config,
+        seed: Vec<AppInfo>,
+        progress: Option<tokio::sync::watch::Sender<Vec<AppInfo>>>,
+    ) -> Vec<AppInfo> {
         let mut set = JoinSet::new();
 
         for adapter in &self.adapters {
@@ -83,30 +97,79 @@ impl Registry {
             }
             set.spawn(async move {
                 let id = adapter.id();
-                match adapter.collect(&cfg).await {
-                    Ok(info) => info,
-                    Err(e) => {
+                match tokio::time::timeout(ADAPTER_TIMEOUT, adapter.collect(&cfg)).await {
+                    Ok(Ok(info)) => info,
+                    Ok(Err(e)) => {
                         tracing::warn!("adapter {} failed: {:#}", id, e);
                         fallback_info(id, &format!("error: {:#}", e))
+                    }
+                    Err(_) => {
+                        tracing::warn!(
+                            "adapter {} timed out after {}s",
+                            id,
+                            ADAPTER_TIMEOUT.as_secs()
+                        );
+                        fallback_info(
+                            id,
+                            &format!("timed out after {}s", ADAPTER_TIMEOUT.as_secs()),
+                        )
                     }
                 }
             });
         }
 
-        let mut results: Vec<AppInfo> = vec![];
+        let mut results = seed;
         while let Some(res) = set.join_next().await {
             match res {
-                Ok(info) => results.push(info),
+                Ok(info) => {
+                    merge_info(&mut results, info);
+                    publish_progress(&progress, &mut results);
+                }
                 Err(e) => tracing::error!("adapter task panicked: {}", e),
             }
         }
 
         // Remote desktop tools (single SSH probe, 60s cached) appended as their own group.
-        results.extend(desktop::collect(config).await);
+        // Also capped — a wedged SSH chain must not stall the refresh loop.
+        let desktop_result = tokio::time::timeout(ADAPTER_TIMEOUT, desktop::collect(config))
+            .await
+            .unwrap_or_else(|_| {
+                tracing::warn!(
+                    "desktop collect timed out after {}s",
+                    ADAPTER_TIMEOUT.as_secs()
+                );
+                desktop::placeholders("desktop probe timed out")
+            });
+        for info in desktop_result {
+            merge_info(&mut results, info);
+        }
 
         results.retain(|i| !matches!(i.status, crate::model::AppStatus::NotInstalled));
         results.sort_by_key(|i| order_pos(i.id));
+        if let Some(tx) = &progress {
+            let _ = tx.send(results.clone());
+        }
         results
+    }
+}
+
+/// Replace the row with the same id, or append it if new.
+fn merge_info(results: &mut Vec<AppInfo>, info: AppInfo) {
+    if let Some(pos) = results.iter().position(|i| i.id == info.id) {
+        results[pos] = info;
+    } else {
+        results.push(info);
+    }
+}
+
+/// Publish a sorted snapshot of the in-progress results.
+fn publish_progress(
+    progress: &Option<tokio::sync::watch::Sender<Vec<AppInfo>>>,
+    results: &mut [AppInfo],
+) {
+    if let Some(tx) = progress {
+        results.sort_by_key(|i| order_pos(i.id));
+        let _ = tx.send(results.to_vec());
     }
 }
 
