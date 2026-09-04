@@ -19,6 +19,9 @@ pub struct AppConfig {
     pub subscription_cost_eur: Option<f64>,
     /// Monthly spend budget in USD for usage-budget quota bars (e.g. OpenCode Go).
     pub monthly_budget_usd: Option<f64>,
+    /// Env-style file holding this provider's API key, for providers with no
+    /// CLI of their own (e.g. `~/code/mine/claude-tts/.env`).
+    pub api_key_file: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -34,6 +37,7 @@ impl Default for AppConfig {
             custom_log_paths: vec![],
             subscription_cost_eur: None,
             monthly_budget_usd: None,
+            api_key_file: None,
         }
     }
 }
@@ -60,6 +64,10 @@ impl Default for Config {
             "llama_cpp",
             "cursor",
             "antigravity",
+            "copilot",
+            "deepseek",
+            "elevenlabs",
+            "anthropic_api",
             "desktop",
         ] {
             apps.insert(id.to_string(), AppConfig::default());
@@ -74,6 +82,9 @@ impl Default for Config {
         }
         if let Some(app) = apps.get_mut("codex") {
             app.subscription_cost_eur = Some(18.40); // ChatGPT Plus ($20/mo)
+        }
+        if let Some(app) = apps.get_mut("elevenlabs") {
+            app.subscription_cost_eur = Some(5.28);
         }
         Config {
             refresh_seconds: 5,

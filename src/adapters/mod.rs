@@ -11,11 +11,15 @@ use crate::model::AppInfo;
 /// (dead pipe, wedged SSH, blocked sqlite) stalls every refresh cycle forever.
 const ADAPTER_TIMEOUT: Duration = Duration::from_secs(150);
 
+pub mod anthropic_api;
 pub mod antigravity;
 pub mod claude_code;
 pub mod codex;
+pub mod copilot;
 pub mod cursor;
+pub mod deepseek;
 pub mod desktop;
+pub mod elevenlabs;
 pub mod exchange_rate;
 pub mod gemini;
 pub mod go;
@@ -24,6 +28,7 @@ pub mod llama_cpp;
 pub mod opencode;
 pub mod opencode_other;
 pub mod opencode_shared;
+pub mod provider_auth;
 pub mod zen;
 
 #[async_trait]
@@ -57,6 +62,10 @@ impl Registry {
                 Arc::new(llama_cpp::LlamaCppAdapter),
                 Arc::new(cursor::CursorAdapter),
                 Arc::new(antigravity::AntigravityAdapter),
+                Arc::new(copilot::CopilotAdapter),
+                Arc::new(deepseek::DeepSeekAdapter),
+                Arc::new(elevenlabs::ElevenLabsAdapter),
+                Arc::new(anthropic_api::AnthropicApiAdapter),
             ],
         }
     }
@@ -186,6 +195,10 @@ const ORDER: &[&str] = &[
     "llama_cpp",
     "cursor",
     "antigravity",
+    "copilot",
+    "deepseek",
+    "elevenlabs",
+    "anthropic_api",
     "desktop_claude_code",
     "desktop_opencode",
     "desktop_codex",
@@ -218,6 +231,10 @@ fn fallback_info(id: &'static str, msg: &str) -> AppInfo {
         "hermes" => "Hermes",
         "llama_cpp" => "llama.cpp",
         "cursor" => "Cursor",
+        "copilot" => "GitHub Copilot",
+        "deepseek" => "DeepSeek",
+        "elevenlabs" => "ElevenLabs",
+        "anthropic_api" => "Anthropic API",
         _ => desktop::display_name(id).unwrap_or(id),
     };
 
