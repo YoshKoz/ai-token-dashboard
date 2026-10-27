@@ -167,29 +167,11 @@ impl Adapter for LlamaCppAdapter {
 
         match fetch_live().await {
             Ok(live) => {
-                let today = TokenBreakdown {
-                    input: live.prompt_tokens,
-                    output: live.predicted_tokens,
-                    cache_creation: 0,
-                    cache_read: 0,
-                    cost_usd: 0.0,
-                    cost_exact: true,
-                };
-                let port = live.base.rsplit(':').next().unwrap_or("");
-                let msg = match (&live.router, &live.model) {
-                    (Some((total, loaded)), _) if loaded.is_empty() => {
-                        format!("router :{port} up · {total} models, none loaded")
-                    }
-                    (Some((total, loaded)), _) => {
-                        format!("router :{port} up · {total} models, loaded: {}", loaded.join(", "))
-                    }
-                    (None, Some(m)) => format!("server up · {}", m),
-                    (None, None) => "server up".to_string(),
-                };
+                let (msg, today, month) = live_display(&live);
                 Ok(AppInfo {
                     status: AppStatus::Active {
-                        today: Some(today),
-                        month: None,
+                        today,
+                        month,
                         session_util: None,
                         week_util: None,
                         all_utils: vec![],
