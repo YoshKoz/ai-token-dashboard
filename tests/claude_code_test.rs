@@ -21,6 +21,23 @@ fn make_line(ts: &str, input: u64, output: u64, cache_cr: u64, cache_rd: u64) ->
     .to_string()
 }
 
+fn make_line_with_id(ts: &str, id: &str, input: u64, output: u64) -> String {
+    serde_json::json!({
+        "type": "assistant",
+        "timestamp": ts,
+        "message": {
+            "id": id,
+            "usage": {
+                "input_tokens": input,
+                "output_tokens": output,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 0
+            }
+        }
+    })
+    .to_string()
+}
+
 fn write_jsonl(dir: &TempDir, name: &str, lines: &[String]) -> std::path::PathBuf {
     let path = dir.path().join(name);
     let mut f = std::fs::File::create(&path).unwrap();
@@ -112,6 +129,52 @@ async fn test_monthly_excludes_prior_month() {
         // Only the current-month line should be counted
         assert_eq!(m.input, 1000);
         assert_eq!(m.output, 500);
+    } else {
+        panic!("expected Active status");
+    }
+}
+
+#[tokio::test]
+async fn test_duplicate_message_ids_count_only_final_usage_once() {
+    let dir = TempDir::new().unwrap();
+    let partial_at = Utc::now();
+    let final_at = partial_at + chrono::Duration::seconds(1);
+    let partial = partial_at.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let final_ts = final_at.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+
+    write_jsonl(
+        &dir,
+        "partial.jsonl",
+        &[make_line_with_id(&partial, "msg_shared", 100, 10)],
+    );
+    write_jsonl(
+        &dir,
+        "final.jsonl",
+        &[make_line_with_id(&final_ts, "msg_shared", 100, 50)],
+    );
+
+    let cfg = AppConfig {
+        enabled: true,
+        custom_log_paths: vec![dir.path().to_string_lossy().to_string()],
+        hourly_limit_tokens: None,
+        daily_limit_tokens: None,
+        weekly_limit_tokens: None,
+        monthly_limit_tokens: None,
+        manual_today_tokens: None,
+        manual_month_tokens: None,
+        subscription_cost_eur: None,
+        monthly_budget_usd: None,
+        api_key_file: None,
+    };
+
+    let info = ClaudeCodeAdapter.collect(&cfg).await.unwrap();
+    if let ai_token_dashboard::model::AppStatus::Active { today, month, .. } = &info.status {
+        let today = today.as_ref().unwrap();
+        let month = month.as_ref().unwrap();
+        assert_eq!(today.input, 100);
+        assert_eq!(today.output, 50);
+        assert_eq!(today.total(), 150);
+        assert_eq!(month.total(), 150);
     } else {
         panic!("expected Active status");
     }

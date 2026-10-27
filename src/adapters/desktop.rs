@@ -305,11 +305,15 @@ inp, out, cw, cr, co = 0, 0, 0, 0, 0.0
 inp_m, out_m, cw_m, cr_m, co_m = 0, 0, 0, 0, 0.0
 try:
     c = sqlite3.connect(db)
-    for row in c.execute('SELECT time_created,tokens_input,tokens_reasoning,tokens_output,tokens_cache_write,tokens_cache_read,cost FROM session WHERE time_created >= ?', (ms,)):
-        ti, tr, to, tcw, tcr = row[1] or 0, row[2] or 0, row[3] or 0, row[4] or 0, row[5] or 0
-        t = ti + tr; tc = row[6] or 0.0
+    for created, raw in c.execute("SELECT time_created,data FROM message WHERE time_created >= ? AND json_extract(data,'$.role')='assistant'", (ms,)):
+        obj = json.loads(raw)
+        tokens = obj.get('tokens') or {{}}
+        cache = tokens.get('cache') or {{}}
+        ti = tokens.get('input') or 0; tr = tokens.get('reasoning') or 0
+        to = tokens.get('output') or 0; tcw = cache.get('write') or 0; tcr = cache.get('read') or 0
+        t = ti + tr; tc = obj.get('cost') or 0.0
         inp_m += t; out_m += to; cw_m += tcw; cr_m += tcr; co_m += tc
-        if row[0] >= ts:
+        if created >= ts:
             inp += t; out += to; cw += tcw; cr += tcr; co += tc
 except Exception:
     print('')
@@ -337,7 +341,7 @@ print(json.dumps({{'today':[inp,out,cw,cr,co],'month':[inp_m,out_m,cw_m,cr_m,co_
                     cache_creation: a[2].as_u64().unwrap_or(0),
                     cache_read: a[3].as_u64().unwrap_or(0),
                     cost_usd: a[4].as_f64().unwrap_or(0.0),
-                    cost_exact: true,
+                    cost_exact: false,
                 })
             } else {
                 None
@@ -354,7 +358,7 @@ print(json.dumps({{'today':[inp,out,cw,cr,co],'month':[inp_m,out_m,cw_m,cr_m,co_
                     cache_creation: a[2].as_u64().unwrap_or(0),
                     cache_read: a[3].as_u64().unwrap_or(0),
                     cost_usd: a[4].as_f64().unwrap_or(0.0),
-                    cost_exact: true,
+                    cost_exact: false,
                 })
             } else {
                 None

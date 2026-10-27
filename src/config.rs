@@ -99,6 +99,14 @@ impl Config {
     }
 }
 
+/// Folder for quota and state caches; `AI_TOKEN_DASHBOARD_CACHE` overrides the OS cache dir.
+pub fn cache_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("AI_TOKEN_DASHBOARD_CACHE").filter(|d| !d.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    dirs::cache_dir().map(|d| d.join("ai-token-dashboard"))
+}
+
 pub fn expand_tilde(path: &str) -> PathBuf {
     if let Some(stripped) = path.strip_prefix("~/") {
         if let Some(home) = home_dir() {

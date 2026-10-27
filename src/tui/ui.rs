@@ -453,7 +453,7 @@ fn cost_cell(
     }
     // Subscription-based: show monthly subscription cost
     if let Some(cost) = info.subscription_cost_eur {
-        if cost > 0.0 {
+        if cost > 0.0 && !is_free_plan(info.plan.as_deref()) {
             let text = format!("€{:.2}/mo", cost);
             let color = if cost >= 20.0 {
                 Color::Red
@@ -465,15 +465,7 @@ fn cost_cell(
             return Cell::from(text).style(Style::default().fg(color));
         }
     }
-    // Fallback: has tokens but no cost info
-    if let Some(m) = month {
-        if m.total() > 0 {
-            if is_free_plan(info.plan.as_deref()) {
-                return Cell::from("─").style(Style::default().fg(theme.separator));
-            }
-            return Cell::from("sub").style(Style::default().fg(Color::Cyan));
-        }
-    }
+    // No source-backed price: a dash is more accurate than guessing "sub".
     Cell::from("─").style(Style::default().fg(theme.separator))
 }
 
@@ -494,16 +486,8 @@ fn cost_stdout(
         }
     }
     if let Some(cost) = info.subscription_cost_eur {
-        if cost > 0.0 {
+        if cost > 0.0 && !is_free_plan(info.plan.as_deref()) {
             return format!("€{:.2}/mo", cost);
-        }
-    }
-    if let Some(m) = month {
-        if m.total() > 0 {
-            if is_free_plan(info.plan.as_deref()) {
-                return "─".to_string();
-            }
-            return "sub".to_string();
         }
     }
     "─".to_string()
@@ -843,8 +827,9 @@ pub fn render_once_stdout(infos: &[AppInfo], eur_per_usd: f64) {
                         .iter()
                         .take(2)
                         .map(|u| {
-                            let bar = progress_bar((u.utilization / 100.0).clamp(0.0, 1.0), 8);
-                            format!("{} {:3.0}% {}", bar, u.utilization, u.label)
+                            let remaining = (100.0 - u.utilization).max(0.0);
+                            let bar = progress_bar((remaining / 100.0).clamp(0.0, 1.0), 8);
+                            format!("{} {:3.0}%left {}", bar, remaining, u.label)
                         })
                         .collect::<Vec<_>>()
                         .join(" / ")
@@ -917,16 +902,19 @@ fn quota_text(
 ) -> String {
     match (session_util, week_util) {
         (Some(session), Some(week)) => {
-            let b1 = progress_bar((session.utilization / 100.0).clamp(0.0, 1.0), 8);
-            let b2 = progress_bar((week.utilization / 100.0).clamp(0.0, 1.0), 8);
+            let rem1 = (100.0 - session.utilization).max(0.0);
+            let rem2 = (100.0 - week.utilization).max(0.0);
+            let b1 = progress_bar((rem1 / 100.0).clamp(0.0, 1.0), 8);
+            let b2 = progress_bar((rem2 / 100.0).clamp(0.0, 1.0), 8);
             format!(
-                "{} {:3.0}% {} / {} {:3.0}% {}",
-                b1, session.utilization, session.label, b2, week.utilization, week.label
+                "{} {:3.0}%left {} / {} {:3.0}%left {}",
+                b1, rem1, session.label, b2, rem2, week.label
             )
         }
         (Some(u), None) | (None, Some(u)) => {
-            let bar = progress_bar((u.utilization / 100.0).clamp(0.0, 1.0), BAR_WIDTH);
-            format!("{} {:3.0}% {}", bar, u.utilization, u.label)
+            let remaining = (100.0 - u.utilization).max(0.0);
+            let bar = progress_bar((remaining / 100.0).clamp(0.0, 1.0), BAR_WIDTH);
+            format!("{} {:3.0}%left {}", bar, remaining, u.label)
         }
         (None, None) => "─".to_string(),
     }
@@ -956,5 +944,69 @@ fn usage_text(
         format!("mo:{}", fmt_tokens(m.total()))
     } else {
         "─".to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cost_stdout, quota_text};
+    use crate::model::{AppInfo, AppStatus, Confidence, TokenBreakdown, UtilizationWindow};
+    use chrono::Utc;
+
+    fn info(plan: Option<&str>, subscription_cost_eur: Option<f64>) -> AppInfo {
+        AppInfo {
+            id: "test",
+            display_name: "Test",
+            binary_path: None,
+            version: None,
+            hourly_limit: None,
+            daily_limit: None,
+            weekly_limit: None,
+            monthly_limit: None,
+            status: AppStatus::Active {
+                today: None,
+                month: None,
+                session_util: None,
+                week_util: None,
+                all_utils: vec![],
+                source: "test".to_string(),
+                confidence: Confidence::High,
+            },
+            status_message: String::new(),
+            last_updated: Utc::now(),
+            plan: plan.map(str::to_string),
+            subscription_cost_eur,
+        }
+    }
+
+    #[test]
+    fn free_plan_does_not_display_a_paid_subscription_cost() {
+        let info = info(Some("free"), Some(18.40));
+        assert_eq!(cost_stdout(&info, None, 0.9), "─");
+    }
+
+    #[test]
+    fn unknown_cost_is_not_labelled_as_a_subscription() {
+        let info = info(Some("AGY"), None);
+        let month = TokenBreakdown {
+            input: 100,
+            output: 0,
+            cache_creation: 0,
+            cache_read: 0,
+            cost_usd: 0.0,
+            cost_exact: false,
+        };
+        assert_eq!(cost_stdout(&info, Some(&month), 0.9), "─");
+    }
+
+    #[test]
+    fn stdout_quota_matches_tui_remaining_semantics() {
+        let window = UtilizationWindow {
+            utilization: 25.0,
+            resets_at: Utc::now(),
+            label: "5h".to_string(),
+        };
+        let text = quota_text(Some(&window), None);
+        assert!(text.contains("75%left 5h"), "unexpected quota text: {text}");
     }
 }

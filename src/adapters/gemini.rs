@@ -120,7 +120,7 @@ impl Adapter for GeminiAdapter {
 
         let has_data = !today.is_empty() || !month.is_empty();
 
-        let (status, msg) = if has_util || has_data || binary.is_some() || data_dir_exists {
+        let (status, msg) = if has_util || has_data {
             (
                 AppStatus::Active {
                     today: if today.is_empty() { None } else { Some(today) },
@@ -137,6 +137,12 @@ impl Adapter for GeminiAdapter {
                 },
                 String::new(),
             )
+        } else if binary.is_some() || data_dir_exists {
+            let message = match latest_session_date() {
+                Some(date) => format!("no token usage this month (last session file {date})"),
+                None => "no Gemini sessions found".to_string(),
+            };
+            (AppStatus::InstalledNoSource, message)
         } else {
             (AppStatus::NotInstalled, "not installed".to_string())
         };
@@ -160,6 +166,18 @@ impl Adapter for GeminiAdapter {
 }
 
 // ── JSONL session parsing ─────────────────────────────────────────────────────
+
+/// Newest session file date; a cheap mtime scan with no JSON parsing.
+fn latest_session_date() -> Option<String> {
+    let root = home_dir()?.join(".gemini").join("tmp");
+    WalkDir::new(root)
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("jsonl"))
+        .filter_map(|e| e.metadata().ok()?.modified().ok())
+        .max()
+        .map(|t| DateTime::<Local>::from(t).format("%Y-%m-%d").to_string())
+}
 
 async fn parse_all_sessions(
     today_start: &DateTime<Utc>,
@@ -466,7 +484,7 @@ fn next_local_midnight() -> DateTime<Utc> {
 // ── File cache ────────────────────────────────────────────────────────────────
 
 fn cache_path() -> Option<std::path::PathBuf> {
-    dirs::cache_dir().map(|d| d.join("ai-token-dashboard").join("gemini_quota.json"))
+    crate::config::cache_dir().map(|d| d.join("gemini_quota.json"))
 }
 
 fn now_secs() -> u64 {
@@ -513,7 +531,7 @@ fn write_file_cache(u: Option<&UtilizationWindow>) {
 }
 
 fn plan_cache_path() -> Option<std::path::PathBuf> {
-    dirs::cache_dir().map(|d| d.join("ai-token-dashboard").join("gemini_plan.txt"))
+    crate::config::cache_dir().map(|d| d.join("gemini_plan.txt"))
 }
 
 fn read_cached_gemini_plan() -> Option<String> {

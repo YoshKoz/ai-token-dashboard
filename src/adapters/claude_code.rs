@@ -31,6 +31,14 @@ const UTIL_FILE_CACHE_TTL: Duration = Duration::from_secs(300); // 5 min
 
 pub struct ClaudeCodeAdapter;
 
+#[derive(Clone)]
+struct ClaudeUsageRecord {
+    timestamp: DateTime<Utc>,
+    usage: TokenBreakdown,
+    in_today: bool,
+    in_month: bool,
+}
+
 // Structs for /api/oauth/usage response
 #[derive(Deserialize)]
 struct ApiUsageWindow {
@@ -118,8 +126,7 @@ impl Adapter for ClaudeCodeAdapter {
             .unwrap_or_else(Utc::now);
         let _now = Utc::now();
 
-        let mut today = TokenBreakdown::default();
-        let mut month = TokenBreakdown::default();
+        let mut records: HashMap<String, ClaudeUsageRecord> = HashMap::new();
         let mut source_files = 0usize;
 
         for root in &log_paths {
@@ -146,14 +153,21 @@ impl Adapter for ClaudeCodeAdapter {
                     }
                 }
 
-                match parse_jsonl_file(path, &today_start, &month_start).await {
-                    Ok((t, m)) => {
-                        today.add(&t);
-                        month.add(&m);
-                        source_files += 1;
-                    }
+                match parse_jsonl_file(path, &today_start, &month_start, &mut records).await {
+                    Ok(()) => source_files += 1,
                     Err(e) => tracing::debug!("skipping {}: {}", path.display(), e),
                 }
+            }
+        }
+
+        let mut today = TokenBreakdown::default();
+        let mut month = TokenBreakdown::default();
+        for record in records.into_values() {
+            if record.in_today {
+                today.add(&record.usage);
+            }
+            if record.in_month {
+                month.add(&record.usage);
             }
         }
 
@@ -299,7 +313,7 @@ fn read_cache_error() -> Option<(u64, String)> {
 }
 
 fn cache_file_path() -> Option<std::path::PathBuf> {
-    dirs::cache_dir().map(|d| d.join("ai-token-dashboard").join("claude_util.json"))
+    crate::config::cache_dir().map(|d| d.join("claude_util.json"))
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -411,8 +425,13 @@ fn write_file_cache(
         extra_usage,
         other_limits,
     };
-    if let Ok(json) = serde_json::to_string(&entry) {
-        let _ = std::fs::write(&path, json);
+    match serde_json::to_string(&entry) {
+        Ok(json) => {
+            if let Err(e) = std::fs::write(&path, json) {
+                tracing::debug!("claude util cache write to {} failed: {}", path.display(), e);
+            }
+        }
+        Err(e) => tracing::debug!("claude util cache serialize failed: {}", e),
     }
 }
 
@@ -429,6 +448,9 @@ async fn get_usage(client: &reqwest::Client, token: &str) -> reqwest::Result<req
     client
         .get("https://api.anthropic.com/api/oauth/usage")
         .header("Authorization", format!("Bearer {token}"))
+        // Without a Claude Code User-Agent this endpoint answers 429 with retry-after: 0.
+        .header("anthropic-beta", "oauth-2025-04-20")
+        .header("User-Agent", "claude-code/2.1.0")
         .send()
         .await
 }
@@ -611,15 +633,6 @@ fn claude_status_message(
         }
     }
 
-    if !other_limits.is_empty() {
-        let limits = other_limits
-            .iter()
-            .map(|u| format!("{}:{:.0}%", u.label, u.window.utilization))
-            .collect::<Vec<_>>()
-            .join(" ");
-        parts.push(format!("other limits: {}", limits));
-    }
-
     if session_util.is_none() && other_limits.is_empty() && extra_usage.is_none() {
         if let Some((_, msg)) = read_cache_error() {
             parts.push(msg);
@@ -639,15 +652,15 @@ async fn parse_jsonl_file(
     path: &std::path::Path,
     today_start: &DateTime<Utc>,
     month_start: &DateTime<Utc>,
-) -> Result<(TokenBreakdown, TokenBreakdown)> {
+    records: &mut HashMap<String, ClaudeUsageRecord>,
+) -> Result<()> {
     let file = tokio::fs::File::open(path).await?;
     let reader = BufReader::new(file);
     let mut lines = reader.lines();
-
-    let mut today = TokenBreakdown::default();
-    let mut month = TokenBreakdown::default();
+    let mut line_number = 0usize;
 
     while let Some(line) = lines.next_line().await? {
+        line_number += 1;
         let line = line.trim();
         if line.is_empty() {
             continue;
@@ -706,16 +719,31 @@ async fn parse_jsonl_file(
             cost_usd: 0.0,
             cost_exact: false,
         };
-
-        if ts >= *today_start {
-            today.add(&breakdown);
-        }
-        if ts >= *month_start {
-            month.add(&breakdown);
+        let record = ClaudeUsageRecord {
+            timestamp: ts,
+            usage: breakdown,
+            in_today: ts >= *today_start,
+            in_month: ts >= *month_start,
+        };
+        let key = msg
+            .get("id")
+            .and_then(|id| id.as_str())
+            .map(|id| format!("id:{id}"))
+            .unwrap_or_else(|| format!("anon:{}:{line_number}", path.display()));
+        let replace = records
+            .get(&key)
+            .map(|previous| {
+                ts > previous.timestamp
+                    || (ts == previous.timestamp
+                        && record.usage.total() >= previous.usage.total())
+            })
+            .unwrap_or(true);
+        if replace {
+            records.insert(key, record);
         }
     }
 
-    Ok((today, month))
+    Ok(())
 }
 
 fn resolve_log_paths(cfg: &AppConfig) -> Vec<PathBuf> {

@@ -46,31 +46,56 @@ impl Adapter for CopilotAdapter {
     }
 
     async fn collect(&self, cfg: &AppConfig) -> Result<AppInfo> {
-        let token = provider_auth::opencode_credential("github-copilot", "access");
-
-        let Some(token) = token else {
+        let mut token = provider_auth::resolve_key(
+            cfg.api_key_file.as_deref(),
+            "COPILOT_TOKEN",
+            "github-copilot",
+        );
+        if token.is_none() {
+            token = provider_auth::opencode_credential("github-copilot", "access");
+        }
+        if token.is_none() {
+            if let Ok(key) = std::env::var("GITHUB_TOKEN").or_else(|_| std::env::var("GH_TOKEN")) {
+                if !key.is_empty() {
+                    token = Some(key);
+                }
+            }
+        }
+        let user = if let Some(token) = token {
+            match fetch_user(&token).await {
+                Ok(user) => user,
+                Err(error) if is_auth_error(&error) => match gh_cli_user().await {
+                    Some(user) => user,
+                    None => {
+                        return Ok(info(
+                            cfg,
+                            None,
+                            vec![],
+                            format!("usage API rejected saved tokens ({error:#})"),
+                            USER_ENDPOINT.to_string(),
+                        ));
+                    }
+                },
+                Err(error) => {
+                    return Ok(info(
+                        cfg,
+                        None,
+                        vec![],
+                        format!("usage API failed ({error:#})"),
+                        USER_ENDPOINT.to_string(),
+                    ));
+                }
+            }
+        } else if let Some(user) = gh_cli_user().await {
+            user
+        } else {
             return Ok(info(
                 cfg,
                 None,
                 vec![],
-                "no Copilot OAuth token in the OpenCode credential store".to_string(),
+                "no Copilot credential (log in with `gh auth login` or configure OpenCode)".to_string(),
                 "credential store".to_string(),
             ));
-        };
-
-        let user = match fetch_user(&token).await {
-            Ok(u) => u,
-            Err(e) => {
-                return Ok(info(
-                    cfg,
-                    None,
-                    vec![],
-                    format!(
-                    "usage API failed ({e:#}) — token likely expired; re-run `opencode auth login`"
-                ),
-                    USER_ENDPOINT.to_string(),
-                ))
-            }
         };
 
         let resets_at = user.quota_reset_date_utc;
@@ -150,17 +175,59 @@ fn info(
     }
 }
 
+fn is_auth_error(error: &anyhow::Error) -> bool {
+    error.to_string().contains("HTTP 401") || error.to_string().contains("HTTP 403")
+}
+
+async fn gh_cli_user() -> Option<CopilotUser> {
+    let out = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::process::Command::new("gh")
+            .args(["api", "copilot_internal/user"])
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if out.status.success() {
+        return serde_json::from_slice(&out.stdout).ok();
+    }
+    None
+}
+
 async fn fetch_user(token: &str) -> Result<CopilotUser> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(8))
         .build()?;
-    let resp = client
+    let auth_header =
+        if token.starts_with("gho_") || token.starts_with("ghu_") || token.starts_with("ghp_") {
+            format!("Bearer {token}")
+        } else {
+            format!("token {token}")
+        };
+    let mut resp = client
         .get(USER_ENDPOINT)
-        .header("Authorization", format!("token {token}"))
-        .header("Editor-Version", "vscode/1.99")
-        .header("User-Agent", "ai-token-dashboard")
+        .header("Authorization", &auth_header)
+        .header("Editor-Version", "vscode/1.99.0")
+        .header("User-Agent", "GitHubCopilotChat/0.22.4")
         .send()
         .await?;
+    // Fall back to Bearer if token scheme was rejected with 401/403
+    if (resp.status() == reqwest::StatusCode::UNAUTHORIZED
+        || resp.status() == reqwest::StatusCode::FORBIDDEN)
+        && !auth_header.starts_with("Bearer ")
+    {
+        let retry = client
+            .get(USER_ENDPOINT)
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Editor-Version", "vscode/1.99.0")
+            .header("User-Agent", "GitHubCopilotChat/0.22.4")
+            .send()
+            .await?;
+        if retry.status().is_success() {
+            resp = retry;
+        }
+    }
     if !resp.status().is_success() {
         bail!("HTTP {}", resp.status());
     }

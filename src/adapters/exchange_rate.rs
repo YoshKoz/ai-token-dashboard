@@ -11,7 +11,7 @@ struct CacheEntry {
 }
 
 fn cache_path() -> Option<std::path::PathBuf> {
-    dirs::cache_dir().map(|d| d.join("ai-token-dashboard").join("eur_rate.json"))
+    crate::config::cache_dir().map(|d| d.join("eur_rate.json"))
 }
 
 fn now_secs() -> u64 {

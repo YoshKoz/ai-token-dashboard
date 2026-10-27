@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use chrono::{Datelike, Local, TimeZone, Utc};
-use dirs::home_dir;
+use dirs::{data_local_dir, home_dir};
 use rusqlite::{Connection, OpenFlags};
 use std::path::PathBuf;
 use tokio::task;
@@ -13,12 +13,11 @@ use crate::model::{AppInfo, AppStatus, Confidence, TokenBreakdown};
 pub struct HermesAdapter;
 
 fn db_path() -> Option<PathBuf> {
-    let p = home_dir()?.join(".hermes/state.db");
-    if p.exists() {
-        Some(p)
-    } else {
-        None
-    }
+    let candidates = [
+        data_local_dir().map(|dir| dir.join("hermes").join("state.db")),
+        home_dir().map(|home| home.join(".hermes").join("state.db")),
+    ];
+    candidates.into_iter().flatten().find(|path| path.exists())
 }
 
 /// Local-midnight and first-of-month as epoch seconds (hermes stores started_at as REAL epoch secs).

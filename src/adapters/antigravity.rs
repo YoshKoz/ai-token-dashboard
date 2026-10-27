@@ -3,10 +3,14 @@ use async_trait::async_trait;
 use chrono::{DateTime, Datelike, Local, NaiveDateTime, TimeZone, Utc};
 use dirs::home_dir;
 use regex::Regex;
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, UNIX_EPOCH};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use walkdir::WalkDir;
 
 use crate::adapters::Adapter;
+use crate::config::expand_tilde;
 use crate::config::AppConfig;
 use crate::model::{AppInfo, AppStatus, Confidence, TokenBreakdown, UtilizationWindow};
 
@@ -104,8 +108,24 @@ impl Adapter for AntigravityAdapter {
             .and(log_dir.as_ref())
             .and_then(|d| find_quota_error(d));
 
-        let mut today = TokenBreakdown::default();
-        let mut month = TokenBreakdown::default();
+        let now = Local::now();
+        let today_start = Local
+            .with_ymd_and_hms(now.year(), now.month(), now.day(), 0, 0, 0)
+            .single()
+            .map(|dt| dt.with_timezone(&Utc))
+            .unwrap_or_else(Utc::now);
+        let month_start = Local
+            .with_ymd_and_hms(now.year(), now.month(), 1, 0, 0, 0)
+            .single()
+            .map(|dt| dt.with_timezone(&Utc))
+            .unwrap_or_else(Utc::now);
+
+        let log_paths = resolve_log_paths(cfg);
+        let (scanned_today, scanned_month, source_files) =
+            scan_transcripts(&log_paths, &today_start, &month_start).await;
+
+        let mut today = scanned_today;
+        let mut month = scanned_month;
 
         // Apply manual overrides if present
         if let Some(manual_today) = cfg.manual_today_tokens {
@@ -136,6 +156,18 @@ impl Adapter for AntigravityAdapter {
             vec![]
         };
 
+        let active_source = if !usage_windows.is_empty() {
+            if source_files > 0 {
+                format!("agy -p /usage + brain/ ({} transcripts)", source_files)
+            } else {
+                "agy -p /usage".to_string()
+            }
+        } else if source_files > 0 {
+            format!("brain/ ({} transcripts)", source_files)
+        } else {
+            "manual override".to_string()
+        };
+
         let (status, msg) = if let Some((reset_at, source)) = quota_error {
             (
                 AppStatus::QuotaExhausted {
@@ -144,28 +176,15 @@ impl Adapter for AntigravityAdapter {
                 },
                 "quota exhausted (RESOURCE_EXHAUSTED in CLI log)".to_string(),
             )
-        } else if !usage_windows.is_empty() {
-            (
-                AppStatus::Active {
-                    today: None,
-                    month: None,
-                    session_util: None,
-                    week_util: None,
-                    all_utils: usage_windows,
-                    source: "agy -p /usage".to_string(),
-                    confidence: Confidence::High,
-                },
-                String::new(),
-            )
-        } else if !today.is_empty() || !month.is_empty() {
+        } else if !usage_windows.is_empty() || !today.is_empty() || !month.is_empty() {
             (
                 AppStatus::Active {
                     today: if today.is_empty() { None } else { Some(today) },
                     month: if month.is_empty() { None } else { Some(month) },
                     session_util: None,
                     week_util: None,
-                    all_utils: vec![],
-                    source: "manual override".to_string(),
+                    all_utils: usage_windows,
+                    source: active_source,
                     confidence: Confidence::High,
                 },
                 String::new(),
@@ -180,7 +199,9 @@ impl Adapter for AntigravityAdapter {
             (AppStatus::NotInstalled, "not installed".to_string())
         };
 
-        let plan = binary.as_ref().map(|_| "AGY".to_string());
+        // AGY is the CLI name, not a subscription tier. No plan is exposed by
+        // the available sources, so leave the plan column unknown.
+        let plan = None;
 
         Ok(AppInfo {
             id: "antigravity",
@@ -313,4 +334,130 @@ fn parse_log_timestamp(line: &str) -> Option<std::time::SystemTime> {
     let local_dt = Local.from_local_datetime(&naive).single()?;
     let unix = local_dt.timestamp() as u64;
     Some(std::time::UNIX_EPOCH + Duration::from_secs(unix))
+}
+
+fn resolve_log_paths(cfg: &AppConfig) -> Vec<PathBuf> {
+    if !cfg.custom_log_paths.is_empty() {
+        return cfg
+            .custom_log_paths
+            .iter()
+            .map(|p| expand_tilde(p))
+            .collect();
+    }
+    let mut paths = vec![];
+    if let Some(h) = home_dir() {
+        let brain = h.join(".gemini").join("antigravity-cli").join("brain");
+        if brain.exists() {
+            paths.push(brain);
+        }
+    }
+    paths
+}
+
+async fn scan_transcripts(
+    paths: &[PathBuf],
+    today_start: &DateTime<Utc>,
+    month_start: &DateTime<Utc>,
+) -> (TokenBreakdown, TokenBreakdown, usize) {
+    let mut today = TokenBreakdown::default();
+    let mut month = TokenBreakdown::default();
+    let mut file_count = 0;
+
+    let month_start_sys = UNIX_EPOCH + Duration::from_secs(month_start.timestamp().max(0) as u64);
+
+    for base_dir in paths {
+        if !base_dir.exists() {
+            continue;
+        }
+        for entry in WalkDir::new(base_dir)
+            .follow_links(true)
+            .into_iter()
+            .filter_map(|e| e.ok())
+        {
+            if entry.file_name() != "transcript.jsonl" {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata() {
+                if let Ok(mtime) = meta.modified() {
+                    if mtime < month_start_sys {
+                        continue;
+                    }
+                }
+            }
+            if let Ok((t, m)) = parse_transcript_file(entry.path(), today_start, month_start).await
+            {
+                today.add(&t);
+                month.add(&m);
+                file_count += 1;
+            }
+        }
+    }
+    (today, month, file_count)
+}
+
+async fn parse_transcript_file(
+    path: &std::path::Path,
+    today_start: &DateTime<Utc>,
+    month_start: &DateTime<Utc>,
+) -> Result<(TokenBreakdown, TokenBreakdown)> {
+    let file = tokio::fs::File::open(path).await?;
+    let reader = BufReader::new(file);
+    let mut lines = reader.lines();
+
+    let mut today = TokenBreakdown::default();
+    let mut month = TokenBreakdown::default();
+
+    while let Some(line) = lines.next_line().await? {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+
+        let Ok(v): Result<serde_json::Value, _> = serde_json::from_str(line) else {
+            continue;
+        };
+
+        if v.get("type").and_then(|t| t.as_str()) != Some("PLANNER_RESPONSE") {
+            continue;
+        }
+
+        let ts = match v
+            .get("created_at")
+            .and_then(|t| t.as_str())
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map(|dt| dt.with_timezone(&Utc))
+        {
+            Some(t) => t,
+            None => continue,
+        };
+
+        let input = v.get("input_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+        let output = v.get("output_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+        let cache_read = v
+            .get("cache_read_tokens")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let cache_creation = v
+            .get("cache_creation_tokens")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+
+        let breakdown = TokenBreakdown {
+            input,
+            output,
+            cache_creation,
+            cache_read,
+            cost_usd: 0.0,
+            cost_exact: false,
+        };
+
+        if ts >= *today_start {
+            today.add(&breakdown);
+        }
+        if ts >= *month_start {
+            month.add(&breakdown);
+        }
+    }
+
+    Ok((today, month))
 }

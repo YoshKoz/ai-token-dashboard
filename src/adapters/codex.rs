@@ -172,11 +172,17 @@ async fn fetch_status_util() -> (Option<UtilizationWindow>, Option<UtilizationWi
     }
 
     // 3. Scrape live from codex /status
-    let result = match scrape_codex_status().await {
+    let result = match app_server_status().await {
         Ok(triple) => triple,
-        Err(e) => {
-            tracing::debug!("codex /status scrape failed: {}", e);
-            (None, None, None)
+        Err(app_err) => {
+            tracing::debug!("codex app-server limits failed: {:#}", app_err);
+            match scrape_codex_status().await {
+                Ok(triple) => triple,
+                Err(e) => {
+                    tracing::debug!("codex /status scrape failed: {}", e);
+                    (None, None, None)
+                }
+            }
         }
     };
 
@@ -329,6 +335,97 @@ async fn tmux_capture(session: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Rate limits and plan from `codex app-server` (JSON-RPC over stdio); needs no tmux.
+async fn app_server_status() -> Result<(
+    Option<UtilizationWindow>,
+    Option<UtilizationWindow>,
+    Option<String>,
+)> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let binary = which::which("codex").context("codex not found")?;
+    let mut child = tokio::process::Command::new(binary)
+        .arg("app-server")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .context("spawning codex app-server")?;
+    let mut stdin = child.stdin.take().context("codex app-server has no stdin")?;
+    let stdout = child.stdout.take().context("codex app-server has no stdout")?;
+    let mut lines = BufReader::new(stdout).lines();
+
+    let exchange = async {
+        let init = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"clientInfo": {"name": "ai-token-dashboard", "title": "AI Token Dashboard", "version": "0.1.0"}}
+        });
+        stdin.write_all(format!("{init}\n").as_bytes()).await?;
+        wait_for_response(&mut lines, 1).await?;
+        stdin
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}\n")
+            .await?;
+        stdin
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"account/rateLimits/read\"}\n")
+            .await?;
+        wait_for_response(&mut lines, 2).await
+    };
+    let response = tokio::time::timeout(Duration::from_secs(20), exchange)
+        .await
+        .context("codex app-server timed out")??;
+
+    let limits = response
+        .pointer("/result/rateLimits")
+        .context("no rateLimits in app-server response")?;
+    let window = |key: &str| -> Option<UtilizationWindow> {
+        let w = limits.get(key)?;
+        Some(UtilizationWindow {
+            utilization: w.get("usedPercent")?.as_f64()?.clamp(0.0, 100.0),
+            resets_at: DateTime::from_timestamp(w.get("resetsAt")?.as_i64()?, 0)?,
+            label: window_label(w.get("windowDurationMins").and_then(|m| m.as_i64())),
+        })
+    };
+    let plan = limits.get("planType").and_then(|p| p.as_str()).map(|p| {
+        let mut chars = p.chars();
+        chars
+            .next()
+            .map(|c| c.to_uppercase().collect::<String>() + chars.as_str())
+            .unwrap_or_default()
+    });
+    Ok((window("primary"), window("secondary"), plan))
+}
+
+async fn wait_for_response(
+    lines: &mut tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>,
+    id: u64,
+) -> Result<serde_json::Value> {
+    while let Some(line) = lines.next_line().await? {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        if v.get("method").is_some() || v.get("id").and_then(|i| i.as_u64()) != Some(id) {
+            continue;
+        }
+        if let Some(err) = v.get("error") {
+            anyhow::bail!("codex app-server error: {err}");
+        }
+        return Ok(v);
+    }
+    anyhow::bail!("codex app-server closed before answering")
+}
+
+fn window_label(minutes: Option<i64>) -> String {
+    match minutes {
+        Some(300) => "5h".to_string(),
+        Some(10080) => "7d".to_string(),
+        Some(43200) => "30d".to_string(),
+        Some(m) if m > 0 && m % 1440 == 0 => format!("{}d", m / 1440),
+        Some(m) if m > 0 && m % 60 == 0 => format!("{}h", m / 60),
+        _ => "limit".to_string(),
+    }
+}
+
 /// Parse /status output for rate limit windows.
 ///
 /// Input example:
@@ -411,7 +508,7 @@ fn parse_date_time(time_str: &str, date_str: &str) -> Option<DateTime<Utc>> {
 // ── File cache ────────────────────────────────────────────────────────────────
 
 fn status_cache_path() -> Option<PathBuf> {
-    dirs::cache_dir().map(|d| d.join("ai-token-dashboard").join("codex_status.json"))
+    crate::config::cache_dir().map(|d| d.join("codex_status.json"))
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -463,8 +560,13 @@ fn write_status_file_cache(
         week: week.clone(),
         plan,
     };
-    if let Ok(json) = serde_json::to_string(&entry) {
-        let _ = std::fs::write(&path, json);
+    match serde_json::to_string(&entry) {
+        Ok(json) => {
+            if let Err(e) = std::fs::write(&path, json) {
+                tracing::debug!("codex status cache write to {} failed: {}", path.display(), e);
+            }
+        }
+        Err(e) => tracing::debug!("codex status cache serialize failed: {}", e),
     }
 }
 

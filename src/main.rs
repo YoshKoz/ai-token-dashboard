@@ -27,6 +27,10 @@ struct Cli {
     #[arg(long)]
     no_tui: bool,
 
+    /// Disable remote desktop collection over SSH
+    #[arg(long)]
+    no_remote: bool,
+
     /// Log level (error, warn, info, debug, trace)
     #[arg(long, default_value = "warn")]
     log_level: String,
@@ -43,7 +47,14 @@ async fn main() -> Result<()> {
         )
         .init();
 
-    let config = config::load(cli.config.as_deref())?;
+    let mut config = config::load(cli.config.as_deref())?;
+    if cli.no_remote {
+        config
+            .apps
+            .entry("desktop".to_string())
+            .or_default()
+            .enabled = false;
+    }
     let registry = Arc::new(adapters::Registry::new());
 
     if cli.once {

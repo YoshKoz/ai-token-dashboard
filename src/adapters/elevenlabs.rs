@@ -46,7 +46,7 @@ impl Adapter for ElevenLabsAdapter {
                 cfg,
                 None,
                 vec![],
-                "no API key (set ELEVENLABS_API_KEY or api_key_file)".to_string(),
+                "no API key (set ELEVENLABS_API_KEY, add it to OpenCode, or configure api_key_file)".to_string(),
                 "credential store".to_string(),
             ));
         };

@@ -22,7 +22,7 @@ struct StateFile {
 }
 
 fn cache_path() -> Option<std::path::PathBuf> {
-    dirs::cache_dir().map(|d| d.join("ai-token-dashboard").join("state.json"))
+    crate::config::cache_dir().map(|d| d.join("state.json"))
 }
 
 pub fn save(infos: &[AppInfo], eur_per_usd: f64) {

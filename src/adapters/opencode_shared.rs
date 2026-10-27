@@ -69,68 +69,87 @@ pub fn query_other_provider_sessions(
     today_start_ms: i64,
     month_start_ms: i64,
 ) -> Result<(TokenBreakdown, TokenBreakdown)> {
+    query_assistant_messages(
+        db_path,
+        None,
+        &SessionFilter::All,
+        today_start_ms,
+        month_start_ms,
+    )
+}
+
+fn query_assistant_messages(
+    db_path: &PathBuf,
+    provider_id: Option<&str>,
+    filter: &SessionFilter,
+    today_start_ms: i64,
+    month_start_ms: i64,
+) -> Result<(TokenBreakdown, TokenBreakdown)> {
     let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .with_context(|| format!("opening {}", db_path.display()))?;
     conn.pragma_update(None, "query_only", "true")
         .context("setting query_only pragma")?;
 
-    let placeholders: Vec<String> = KNOWN_PROVIDER_IDS.iter().map(|_| "?".to_string()).collect();
-    let sql = format!(
-        "SELECT time_created, tokens_input, tokens_output, tokens_reasoning, \
-         tokens_cache_read, tokens_cache_write, cost \
-         FROM session WHERE time_created >= ? \
-         AND json_extract(model, '$.providerID') NOT IN ({})",
-        placeholders.join(",")
-    );
-
-    let mut stmt = conn.prepare(&sql).context("preparing statement")?;
-    let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![Box::new(month_start_ms)];
-    for id in KNOWN_PROVIDER_IDS {
-        params.push(Box::new(*id));
-    }
-    let param_refs: Vec<&dyn rusqlite::types::ToSql> = params.iter().map(|p| p.as_ref()).collect();
-
-    let mut today = TokenBreakdown::default();
-    let mut month = TokenBreakdown::default();
-
+    // Sessions can outlive a month and switch models. Attribute each assistant
+    // response by its own timestamp/provider instead of the session's final model.
+    let mut stmt = conn
+        .prepare(
+            "SELECT time_created, data FROM message \
+             WHERE time_created >= ? AND json_extract(data, '$.role') = 'assistant'",
+        )
+        .context("preparing statement")?;
     let rows = stmt
-        .query_map(param_refs.as_slice(), |row| {
-            let time_created: i64 = row.get(0)?;
-            let tokens_input: u64 = row.get::<_, i64>(1)? as u64;
-            let tokens_output: u64 = row.get::<_, i64>(2)? as u64;
-            let tokens_reasoning: u64 = row.get::<_, i64>(3)? as u64;
-            let tokens_cache_read: u64 = row.get::<_, i64>(4)? as u64;
-            let tokens_cache_write: u64 = row.get::<_, i64>(5)? as u64;
-            let cost: f64 = row.get(6)?;
-            Ok((
-                time_created,
-                tokens_input,
-                tokens_output,
-                tokens_reasoning,
-                tokens_cache_read,
-                tokens_cache_write,
-                cost,
-            ))
+        .query_map([month_start_ms], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
         })
         .context("executing query")?;
 
+    let mut today = TokenBreakdown::default();
+    let mut month = TokenBreakdown::default();
     for row in rows {
-        let (
-            time_created,
-            tokens_input,
-            tokens_output,
-            tokens_reasoning,
-            tokens_cache_read,
-            tokens_cache_write,
-            cost,
-        ) = row.context("reading row")?;
+        let (time_created, data) = row.context("reading row")?;
+        let Ok(data) = serde_json::from_str::<serde_json::Value>(&data) else {
+            continue;
+        };
+        let actual_provider = data
+            .get("providerID")
+            .and_then(|p| p.as_str())
+            .unwrap_or("");
+        let provider_matches = match provider_id {
+            Some(expected) => actual_provider == expected,
+            None => !provider_is_known(actual_provider),
+        };
+        if !provider_matches {
+            continue;
+        }
+        let model_id = data.get("modelID").and_then(|m| m.as_str()).unwrap_or("");
+        let model_matches = match filter {
+            SessionFilter::All => true,
+            SessionFilter::FreeOnly => model_is_free(model_id),
+            SessionFilter::PaidOnly => !model_is_free(model_id),
+        };
+        if !model_matches {
+            continue;
+        }
+        let Some(tokens) = data.get("tokens") else {
+            continue;
+        };
+        let number = |key: &str| tokens.get(key).and_then(|v| v.as_u64()).unwrap_or(0);
+        let cache_number = |key: &str| {
+            tokens
+                .get("cache")
+                .and_then(|c| c.get(key))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0)
+        };
         let breakdown = TokenBreakdown {
-            input: tokens_input + tokens_reasoning,
-            output: tokens_output,
-            cache_creation: tokens_cache_write,
-            cache_read: tokens_cache_read,
-            cost_usd: cost,
-            cost_exact: true,
+            input: number("input") + number("reasoning"),
+            output: number("output"),
+            cache_creation: cache_number("write"),
+            cache_read: cache_number("read"),
+            cost_usd: data.get("cost").and_then(|c| c.as_f64()).unwrap_or(0.0),
+            // OpenCode calculates these from model pricing; they are not invoices.
+            cost_exact: false,
         };
         if time_created >= today_start_ms {
             today.add(&breakdown);
@@ -139,36 +158,6 @@ pub fn query_other_provider_sessions(
     }
 
     Ok((today, month))
-}
-
-fn where_clause(filter: &SessionFilter) -> String {
-    match filter {
-        SessionFilter::All => {
-            "time_created >= ? AND json_extract(model, '$.providerID') = ?".to_string()
-        }
-        SessionFilter::FreeOnly => {
-            let ids: Vec<String> = FREE_MODEL_IDS
-                .iter()
-                .map(|id| format!("'{}'", id.replace('\'', "''")))
-                .collect();
-            format!(
-                "time_created >= ? AND json_extract(model, '$.providerID') = ? \
-                 AND json_extract(model, '$.id') IN ({})",
-                ids.join(",")
-            )
-        }
-        SessionFilter::PaidOnly => {
-            let free_ids: Vec<String> = FREE_MODEL_IDS
-                .iter()
-                .map(|id| format!("'{}'", id.replace('\'', "''")))
-                .collect();
-            format!(
-                "time_created >= ? AND json_extract(model, '$.providerID') = ? \
-                 AND json_extract(model, '$.id') NOT IN ({})",
-                free_ids.join(",")
-            )
-        }
-    }
 }
 
 pub fn query_sessions_by_provider(
@@ -178,75 +167,13 @@ pub fn query_sessions_by_provider(
     month_start_ms: i64,
     filter: SessionFilter,
 ) -> Result<(TokenBreakdown, TokenBreakdown)> {
-    let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .with_context(|| format!("opening {}", db_path.display()))?;
-
-    conn.pragma_update(None, "query_only", "true")
-        .context("setting query_only pragma")?;
-
-    let where_clause = where_clause(&filter);
-
-    let sql = format!(
-        "SELECT time_created, tokens_input, tokens_output, tokens_reasoning, \
-         tokens_cache_read, tokens_cache_write, cost, model \
-         FROM session WHERE {}",
-        where_clause
-    );
-
-    let mut stmt = conn.prepare(&sql).context("preparing statement")?;
-
-    let mut today = TokenBreakdown::default();
-    let mut month = TokenBreakdown::default();
-
-    let params: [&dyn rusqlite::types::ToSql; 2] = [&month_start_ms, &provider_id];
-    let rows = stmt
-        .query_map(params, |row| {
-            let time_created: i64 = row.get(0)?;
-            let tokens_input: u64 = row.get::<_, i64>(1)? as u64;
-            let tokens_output: u64 = row.get::<_, i64>(2)? as u64;
-            let tokens_reasoning: u64 = row.get::<_, i64>(3)? as u64;
-            let tokens_cache_read: u64 = row.get::<_, i64>(4)? as u64;
-            let tokens_cache_write: u64 = row.get::<_, i64>(5)? as u64;
-            let cost: f64 = row.get(6)?;
-            Ok((
-                time_created,
-                tokens_input,
-                tokens_output,
-                tokens_reasoning,
-                tokens_cache_read,
-                tokens_cache_write,
-                cost,
-            ))
-        })
-        .context("executing query")?;
-
-    for row in rows {
-        let (
-            time_created,
-            tokens_input,
-            tokens_output,
-            tokens_reasoning,
-            tokens_cache_read,
-            tokens_cache_write,
-            cost,
-        ) = row.context("reading row")?;
-
-        let breakdown = TokenBreakdown {
-            input: tokens_input + tokens_reasoning,
-            output: tokens_output,
-            cache_creation: tokens_cache_write,
-            cache_read: tokens_cache_read,
-            cost_usd: cost,
-            cost_exact: true,
-        };
-
-        if time_created >= today_start_ms {
-            today.add(&breakdown);
-        }
-        month.add(&breakdown);
-    }
-
-    Ok((today, month))
+    query_assistant_messages(
+        db_path,
+        Some(provider_id),
+        &filter,
+        today_start_ms,
+        month_start_ms,
+    )
 }
 
 /// First instant of next month (local) as UTC — used as the reset time for
@@ -343,7 +270,7 @@ pub fn latest_hit(hits: &[QuotaHit], pred: impl Fn(&QuotaHit) -> bool) -> Option
 }
 
 pub fn model_is_free(model_id: &str) -> bool {
-    FREE_MODEL_IDS.contains(&model_id)
+    FREE_MODEL_IDS.contains(&model_id) || model_id.ends_with("-free")
 }
 
 pub fn provider_is_known(provider_id: &str) -> bool {
