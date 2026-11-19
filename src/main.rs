@@ -41,6 +41,13 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
 
     tracing_subscriber::fmt()
+        .with_writer(move || -> Box<dyn std::io::Write> {
+            if cli.once || cli.no_tui {
+                Box::new(std::io::stderr())
+            } else {
+                Box::new(std::io::sink())
+            }
+        })
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| cli.log_level.parse().unwrap_or_default()),

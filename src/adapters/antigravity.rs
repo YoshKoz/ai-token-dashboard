@@ -1,95 +1,19 @@
-use anyhow::{bail, Context, Result};
+use anyhow::Result;
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, Local, NaiveDateTime, TimeZone, Utc};
 use dirs::home_dir;
 use regex::Regex;
 use std::path::PathBuf;
-use std::sync::Mutex;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use walkdir::WalkDir;
 
 use crate::adapters::Adapter;
 use crate::config::expand_tilde;
 use crate::config::AppConfig;
-use crate::model::{AppInfo, AppStatus, Confidence, TokenBreakdown, UtilizationWindow};
+use crate::model::{AppInfo, AppStatus, Confidence, TokenBreakdown};
 
 pub struct AntigravityAdapter;
-
-// In-process cache for `agy -p /usage` results — the scrape spawns a CLI
-// process; don't do it every refresh cycle.
-type UsageCache = Option<(Instant, Vec<UtilizationWindow>)>;
-static USAGE_CACHE: Mutex<UsageCache> = Mutex::new(None);
-const USAGE_CACHE_TTL: Duration = Duration::from_secs(600);
-
-/// Live quota via `agy -p '/usage'`.
-///
-/// The AGY CLI expands the /usage slash command locally in print mode and exits
-/// without an agent turn. Output is tab-separated:
-///   `Gemini Models\tWeekly Limit Remaining\t0%\t2026-09-10T09:10:26Z`
-/// where the percentage is *remaining*, not used.
-async fn scrape_agy_usage() -> Result<Vec<UtilizationWindow>> {
-    {
-        let guard = USAGE_CACHE.lock().unwrap();
-        if let Some((at, windows)) = guard.as_ref() {
-            if at.elapsed() < USAGE_CACHE_TTL {
-                return Ok(windows.clone());
-            }
-        }
-    }
-
-    let out = tokio::time::timeout(
-        Duration::from_secs(40),
-        tokio::process::Command::new("agy")
-            .args(["-p", "/usage", "--print-timeout", "30s"])
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .map_err(|_| anyhow::anyhow!("agy /usage timed out (40s)"))??;
-
-    if !out.status.success() {
-        bail!(
-            "agy exited {}: {}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-
-    let mut windows = Vec::new();
-    for line in text.lines() {
-        let fields: Vec<&str> = line.split('\t').map(str::trim).collect();
-        if fields.len() < 4 {
-            continue;
-        }
-        let name = fields[0];
-        if name.is_empty() || !fields[2].ends_with('%') {
-            continue;
-        }
-        let remaining: f64 = fields[2]
-            .trim_end_matches('%')
-            .parse()
-            .context("parsing quota percentage")?;
-        let resets_at = DateTime::parse_from_rfc3339(fields[3])
-            .map(|dt| dt.with_timezone(&Utc))
-            .context("parsing quota reset timestamp")?;
-        // Short label for the bar: first word of the group name.
-        let label = name.split([' ', '/']).next().unwrap_or(name).to_string();
-        windows.push(UtilizationWindow {
-            utilization: (100.0 - remaining).clamp(0.0, 100.0),
-            resets_at,
-            label,
-        });
-    }
-
-    if windows.is_empty() {
-        bail!("no quota lines found in agy /usage output");
-    }
-
-    *USAGE_CACHE.lock().unwrap() = Some((Instant::now(), windows.clone()));
-    Ok(windows)
-}
 
 #[async_trait]
 impl Adapter for AntigravityAdapter {
@@ -149,20 +73,8 @@ impl Adapter for AntigravityAdapter {
             };
         }
 
-        // Live quota windows from the AGY CLI (empty if the scrape failed).
-        let usage_windows = if binary.is_some() {
-            scrape_agy_usage().await.unwrap_or_default()
-        } else {
-            vec![]
-        };
-
-        let active_source = if !usage_windows.is_empty() {
-            if source_files > 0 {
-                format!("agy -p /usage + brain/ ({} transcripts)", source_files)
-            } else {
-                "agy -p /usage".to_string()
-            }
-        } else if source_files > 0 {
+        // Launching agy can open browser sign-in during background refresh.
+        let active_source = if source_files > 0 {
             format!("brain/ ({} transcripts)", source_files)
         } else {
             "manual override".to_string()
@@ -176,14 +88,14 @@ impl Adapter for AntigravityAdapter {
                 },
                 "quota exhausted (RESOURCE_EXHAUSTED in CLI log)".to_string(),
             )
-        } else if !usage_windows.is_empty() || !today.is_empty() || !month.is_empty() {
+        } else if !today.is_empty() || !month.is_empty() {
             (
                 AppStatus::Active {
                     today: if today.is_empty() { None } else { Some(today) },
                     month: if month.is_empty() { None } else { Some(month) },
                     session_util: None,
                     week_util: None,
-                    all_utils: usage_windows,
+                    all_utils: vec![],
                     source: active_source,
                     confidence: Confidence::High,
                 },
@@ -192,8 +104,7 @@ impl Adapter for AntigravityAdapter {
         } else if binary.is_some() {
             (
                 AppStatus::InstalledNoSource,
-                "installed — no live quota (agy /usage scrape failed; run `agy` → /usage)"
-                    .to_string(),
+                "installed — no usage found in local logs".to_string(),
             )
         } else {
             (AppStatus::NotInstalled, "not installed".to_string())

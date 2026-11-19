@@ -573,7 +573,11 @@ fn write_status_file_cache(
 // ── SQLite fallback ───────────────────────────────────────────────────────────
 
 fn find_db_path() -> Option<PathBuf> {
-    let p = home_dir()?.join(".codex").join("state_5.sqlite");
+    let root = std::env::var_os("CODEX_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home_dir().map(|home| home.join(".codex")))?;
+    let p = root.join("state_5.sqlite");
     p.exists().then_some(p)
 }
 
