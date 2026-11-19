@@ -131,19 +131,21 @@ pub fn render(f: &mut Frame, app: &App) {
     let area = f.area();
     let theme = app.theme();
 
+    let detail = detail_lines(app, theme);
+    let detail_height = detail.len() as u16 + 2;
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(3),
             Constraint::Min(0),
-            Constraint::Length(6),
+            Constraint::Length(detail_height),
             Constraint::Length(3),
         ])
         .split(area);
 
     render_header(f, chunks[0]);
     render_table(f, chunks[1], app, theme);
-    render_detail(f, chunks[2], app, theme);
+    render_detail(f, chunks[2], detail, theme);
     render_footer(f, chunks[3], app, theme);
 
     if app.show_help {
@@ -632,112 +634,117 @@ fn format_reset(reset_at: Option<&chrono::DateTime<Utc>>) -> String {
     }
 }
 
-fn render_detail(f: &mut Frame, area: Rect, app: &App, theme: &ColorTheme) {
-    let info = app.infos.get(app.selected);
-    let text = match info {
-        None => vec![Line::from("Waiting for provider data")],
-        Some(i) => {
-            let mut spans = vec![Span::styled(
-                i.display_name,
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
-            )];
-            if let Some(v) = &i.version {
-                spans.push(Span::styled(
-                    format!("  v{}", v),
-                    Style::default().fg(theme.dim),
-                ));
-            }
-            if let Some(p) = &i.binary_path {
-                spans.push(Span::styled(
-                    format!("  {}", p),
-                    Style::default().fg(theme.dim),
-                ));
-            }
-            let src = match &i.status {
-                AppStatus::Active { source, .. } => Some(source.as_str()),
-                AppStatus::QuotaExhausted { source, .. } => Some(source.as_str()),
-                _ => None,
-            };
-            if let Some(s) = src {
-                spans.push(Span::styled(
-                    format!("  Source: {}", s),
-                    Style::default().fg(theme.dim),
-                ));
-            }
-
-            let identity = Line::from(std::mem::take(&mut spans));
-            if let AppStatus::Active {
-                today,
-                month,
-                all_utils,
-                confidence,
-                ..
-            } = &i.status
-            {
-                if let Some(t) = today {
-                    spans.push(Span::styled(
-                        format!("Today: {} tokens", group_digits(t.total())),
-                        Style::default().fg(Color::White),
-                    ));
-                }
-                if let Some(m) = month {
-                    spans.push(Span::styled(
-                        format!("  This month: {} tokens", group_digits(m.total())),
-                        Style::default().fg(Color::White),
-                    ));
-                }
-                for u in all_utils {
-                    let color = if u.utilization >= 100.0 {
-                        Color::Red
-                    } else if u.utilization >= 80.0 {
-                        Color::Yellow
-                    } else {
-                        theme.dim
-                    };
-                    let remaining = (100.0 - u.utilization).max(0.0);
-                    let reset = if u.resets_at <= Utc::now() {
-                        "no active window".to_string()
-                    } else {
-                        format!("resets {}", format_reset(Some(&u.resets_at)))
-                    };
-                    spans.push(Span::styled(
-                        format!("  {}: {:.0}% left, {}", u.label, remaining, reset),
-                        Style::default().fg(color),
-                    ));
-                }
-                match confidence {
-                    Confidence::Low | Confidence::Unknown => {
-                        spans.push(Span::styled(
-                            "  ~approx",
-                            Style::default().fg(Color::Yellow),
-                        ));
-                    }
-                    Confidence::Medium => {
-                        spans.push(Span::styled("  ~est", Style::default().fg(theme.dim)));
-                    }
-                    Confidence::High => {}
-                }
-            }
-
-            let updated = i.last_updated.with_timezone(&Local).format("%H:%M:%S");
-            let mut lines = vec![identity, Line::from(spans)];
-            if !i.status_message.is_empty() {
-                lines.push(Line::styled(i.status_message.as_str(), Style::default().fg(theme.dim)));
-            }
-            lines.push(Line::styled(
-                format!("Source timestamp {updated}  │  /mo = configured subscription"),
-                Style::default().fg(theme.dim),
-            ));
-            lines
-        }
+fn detail_lines(app: &App, theme: &ColorTheme) -> Vec<Line<'static>> {
+    let Some(i) = app.infos.get(app.selected) else {
+        return vec![Line::from("Waiting for provider data")];
     };
-    let para = Paragraph::new(text)
-        .block(Block::default().borders(Borders::ALL).border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(theme.border)).title(" Selected provider "))
-        .wrap(Wrap { trim: true })
-        .style(Style::default());
+    let dim = Style::default().fg(theme.dim);
+    let mut identity = vec![Span::styled(
+        i.display_name,
+        Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+    )];
+    if let Some(v) = &i.version {
+        // Some CLIs append their own name, e.g. "2.1.329 (Claude Code)".
+        let v = v.split_whitespace().next().unwrap_or(v);
+        identity.push(Span::styled(format!("  v{}", v.trim_start_matches('v')), dim));
+    }
+    if let Some(p) = &i.binary_path {
+        identity.push(Span::styled(format!("  {p}"), dim));
+    }
+    let source = match &i.status {
+        AppStatus::Active { source, .. } | AppStatus::QuotaExhausted { source, .. } => {
+            Some(source.clone())
+        }
+        _ => None,
+    };
+    if let Some(s) = source {
+        identity.push(Span::styled(format!("  Source: {s}"), dim));
+    }
+    let mut lines = vec![Line::from(identity)];
+
+    if let AppStatus::Active {
+        today,
+        month,
+        all_utils,
+        confidence,
+        ..
+    } = &i.status
+    {
+        let white = Style::default().fg(Color::White);
+        let mut tokens = vec![];
+        if let Some(t) = today {
+            tokens.push(Span::styled(format!("Today {} tokens", group_digits(t.total())), white));
+        }
+        if let Some(m) = month {
+            let sep = if tokens.is_empty() { "" } else { "  ·  " };
+            tokens.push(Span::styled(
+                format!("{sep}This month {} tokens", group_digits(m.total())),
+                white,
+            ));
+        }
+        match confidence {
+            Confidence::Low | Confidence::Unknown if !tokens.is_empty() => {
+                tokens.push(Span::styled("  ~approx", Style::default().fg(Color::Yellow)));
+            }
+            Confidence::Medium if !tokens.is_empty() => {
+                tokens.push(Span::styled("  ~est", dim));
+            }
+            _ => {}
+        }
+        if !tokens.is_empty() {
+            lines.push(Line::from(tokens));
+        }
+
+        let mut quotas = vec![];
+        for (n, u) in all_utils.iter().enumerate() {
+            let color = if u.utilization >= 100.0 {
+                Color::Red
+            } else if u.utilization >= 80.0 {
+                Color::Yellow
+            } else {
+                Color::Green
+            };
+            let remaining = (100.0 - u.utilization).max(0.0);
+            let reset = if u.resets_at <= Utc::now() {
+                "no active window".to_string()
+            } else {
+                format!("resets {}", format_reset(Some(&u.resets_at)))
+            };
+            if n > 0 {
+                quotas.push(Span::styled("  ·  ", dim));
+            }
+            quotas.push(Span::styled(
+                format!("{} {:.0}% left", u.label, remaining),
+                Style::default().fg(color).add_modifier(Modifier::BOLD),
+            ));
+            quotas.push(Span::styled(format!(", {reset}"), dim));
+        }
+        if !quotas.is_empty() {
+            lines.push(Line::from(quotas));
+        }
+    }
+
+    if !i.status_message.is_empty() {
+        lines.push(Line::styled(i.status_message.clone(), dim));
+    }
+    let updated = i.last_updated.with_timezone(&Local).format("%H:%M:%S");
+    lines.push(Line::styled(
+        format!("Updated {updated}  ·  €/mo = configured subscription price"),
+        dim,
+    ));
+    lines
+}
+
+fn render_detail(f: &mut Frame, area: Rect, lines: Vec<Line<'static>>, theme: &ColorTheme) {
+    let para = Paragraph::new(lines)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .border_style(Style::default().fg(theme.border))
+                .title(" Selected provider "),
+        )
+        .wrap(Wrap { trim: true });
     f.render_widget(para, area);
 }
 

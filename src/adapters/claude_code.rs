@@ -623,8 +623,8 @@ fn claude_status_message(
                 extra_usage
                     .disabled_reason
                     .as_ref()
-                    .map(|reason| format!("extra usage disabled: {}", reason))
-                    .unwrap_or_else(|| "extra usage disabled".to_string()),
+                    .map(|reason| format!("extra usage off ({})", reason.replace('_', " ")))
+                    .unwrap_or_else(|| "extra usage off".to_string()),
             );
         } else {
             parts.push(format!(
