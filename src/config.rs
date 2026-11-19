@@ -22,6 +22,8 @@ pub struct AppConfig {
     /// Env-style file holding this provider's API key, for providers with no
     /// CLI of their own (e.g. `~/code/mine/claude-tts/.env`).
     pub api_key_file: Option<String>,
+    /// Day of month the subscription renews (from receipts), for monthly resets.
+    pub billing_day: Option<u32>,
 }
 
 impl Default for AppConfig {
@@ -38,6 +40,7 @@ impl Default for AppConfig {
             subscription_cost_eur: None,
             monthly_budget_usd: None,
             api_key_file: None,
+            billing_day: None,
         }
     }
 }

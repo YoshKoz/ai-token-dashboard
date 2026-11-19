@@ -251,6 +251,7 @@ fn fallback_info(id: &'static str, msg: &str) -> AppInfo {
         status_message: msg.to_string(),
         plan: None,
         subscription_cost_eur: None,
+        next_reset: None,
         last_updated: Utc::now(),
     }
 }

@@ -130,6 +130,7 @@ fn info(
         status_message,
         plan,
         subscription_cost_eur: cfg.subscription_cost_eur,
+        next_reset: None,
         last_updated: Utc::now(),
     }
 }

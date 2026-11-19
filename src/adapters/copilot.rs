@@ -29,6 +29,8 @@ struct QuotaSnapshot {
     entitlement: f64,
     #[serde(default)]
     credits_used: f64,
+    #[serde(default)]
+    token_based_billing: bool,
 }
 
 #[derive(Deserialize)]
@@ -112,7 +114,11 @@ impl Adapter for CopilotAdapter {
             windows.push(UtilizationWindow {
                 utilization: (100.0 - snap.percent_remaining).clamp(0.0, 100.0),
                 resets_at,
-                label: short_label(name),
+                label: if snap.token_based_billing && name == "premium_interactions" {
+                    "credits".to_string()
+                } else {
+                    short_label(name)
+                },
             });
             if snap.credits_used > snap.entitlement && snap.entitlement > 0.0 {
                 message = format!(
@@ -125,16 +131,18 @@ impl Adapter for CopilotAdapter {
         }
         windows.sort_by(|a, b| b.utilization.total_cmp(&a.utilization));
 
-        // copilot_plan is "individual" for Free, Pro and Pro+ alike; the premium
-        // allowance identifies the tier (docs.github.com: Pro 300, Pro+ 1500).
+        // copilot_plan is "individual" for every personal tier; the allowance
+        // identifies it (docs.github.com/en/copilot/get-started/plans):
+        // AI credits Pro 1500 / Pro+ 7000 / Max 20000, legacy requests Pro 300 / Pro+ 1500.
         let plan = match user
             .quota_snapshots
             .get("premium_interactions")
-            .map(|s| s.entitlement as u64)
+            .map(|s| (s.token_based_billing, s.entitlement as u64))
         {
-            Some(1500) => Some("Pro+".to_string()),
-            Some(300) => Some("Pro".to_string()),
-            Some(50) => Some("Free".to_string()),
+            Some((true, 1500)) | Some((false, 300)) => Some("Pro".to_string()),
+            Some((true, 7000)) | Some((false, 1500)) => Some("Pro+".to_string()),
+            Some((true, 20000)) => Some("Max".to_string()),
+            Some((false, 50)) => Some("Free".to_string()),
             _ => user.copilot_plan.clone(),
         };
 
@@ -184,6 +192,7 @@ fn info(
         status_message,
         plan,
         subscription_cost_eur: cfg.subscription_cost_eur,
+        next_reset: None,
         last_updated: Utc::now(),
     }
 }

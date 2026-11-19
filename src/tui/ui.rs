@@ -380,7 +380,7 @@ fn build_row(info: &AppInfo, selected: bool, eur_per_usd: f64, theme: &ColorThem
 
             let cost_cell = cost_cell(info, month.as_ref(), eur_per_usd, theme);
 
-            let reset_cell = match next_reset(&info.status) {
+            let reset_cell = match next_reset(info) {
                 Some(t) => Cell::from(format_reset(Some(&t)))
                     .style(Style::default().fg(Color::Rgb(100, 190, 245))),
                 None => missing("─"),
@@ -445,13 +445,13 @@ fn capitalize(s: &str) -> String {
 
 /// Earliest reset still in the future; an expired window (e.g. an idle 5h
 /// session) has nothing pending, so the next real reset is shown instead.
-fn next_reset(status: &AppStatus) -> Option<chrono::DateTime<Utc>> {
+fn next_reset(info: &AppInfo) -> Option<chrono::DateTime<Utc>> {
     let AppStatus::Active {
         session_util,
         week_util,
         all_utils,
         ..
-    } = status
+    } = &info.status
     else {
         return None;
     };
@@ -461,6 +461,7 @@ fn next_reset(status: &AppStatus) -> Option<chrono::DateTime<Utc>> {
         .chain(session_util.as_ref())
         .chain(week_util.as_ref())
         .map(|u| u.resets_at)
+        .chain(info.next_reset)
         .filter(|t| *t > now)
         .min()
 }
@@ -927,7 +928,7 @@ pub fn render_once_stdout(infos: &[AppInfo], eur_per_usd: f64) {
                 all_utils,
                 ..
             } => {
-                let resets_at = next_reset(&info.status);
+                let resets_at = next_reset(info);
 
                 let quota = if !all_utils.is_empty() {
                     all_utils
@@ -1082,6 +1083,7 @@ mod tests {
             last_updated: Utc::now(),
             plan: plan.map(str::to_string),
             subscription_cost_eur,
+            next_reset: None,
         }
     }
 

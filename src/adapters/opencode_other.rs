@@ -38,6 +38,7 @@ impl Adapter for OpenCodeOtherAdapter {
                 status_message: "database not found".to_string(),
                 plan: None,
                 subscription_cost_eur: cfg.subscription_cost_eur,
+                next_reset: None,
                 last_updated: Utc::now(),
             });
         };
@@ -47,7 +48,7 @@ impl Adapter for OpenCodeOtherAdapter {
 
         let db_for_query = db_path.clone();
         let (mut today, mut month) = task::spawn_blocking(move || {
-            opencode_shared::query_other_provider_sessions(
+            opencode_shared::stats_other_provider_sessions(
                 &db_for_query,
                 today_start_ms,
                 month_start_ms,
@@ -135,6 +136,7 @@ impl Adapter for OpenCodeOtherAdapter {
             status_message,
             plan: None,
             subscription_cost_eur: cfg.subscription_cost_eur,
+            next_reset: None,
             last_updated: Utc::now(),
         })
     }

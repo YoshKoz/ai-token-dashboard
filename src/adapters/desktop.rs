@@ -49,6 +49,7 @@ pub fn placeholders(msg: &str) -> Vec<AppInfo> {
             status_message: msg.to_string(),
             plan: None,
             subscription_cost_eur: None,
+            next_reset: None,
             last_updated: Utc::now(),
         })
         .collect()
@@ -208,6 +209,7 @@ async fn probe() -> anyhow::Result<Vec<AppInfo>> {
                 None
             },
             subscription_cost_eur: None,
+            next_reset: None,
             last_updated: Utc::now(),
         });
     }

@@ -43,6 +43,7 @@ impl Adapter for GoAdapter {
                 status_message: "database not found".to_string(),
                 plan: Some("Go".to_string()),
                 subscription_cost_eur: cfg.subscription_cost_eur,
+                next_reset: None,
                 last_updated: Utc::now(),
             });
         };
@@ -53,7 +54,7 @@ impl Adapter for GoAdapter {
 
         let db_for_query = db_path.clone();
         let (mut today, mut month) = task::spawn_blocking(move || {
-            opencode_shared::query_sessions_by_provider(
+            opencode_shared::stats_sessions_by_provider(
                 &db_for_query,
                 &provider_id,
                 today_start_ms,
@@ -68,7 +69,6 @@ impl Adapter for GoAdapter {
         // accounting against the monthly spend cap, not actual charges. The spend
         // cap IS the real quota (token ratios are meaningless), so it drives a
         // budget window below; the cost column itself stays clean.
-        let month_spend_usd = month.cost_usd;
         today.cost_usd = 0.0;
         today.cost_exact = false;
         month.cost_usd = 0.0;
@@ -95,19 +95,19 @@ impl Adapter for GoAdapter {
             };
         }
 
-        // Spend-budget window: the only server-side number opencode exposes for
-        // Go. Resets on the 1st; shown as the quota bar instead of token math.
-        let mut all_utils = vec![];
-        if month_spend_usd > 0.0 {
-            let budget = cfg.monthly_budget_usd.unwrap_or(60.0);
-            if budget > 0.0 {
-                all_utils.push(UtilizationWindow {
-                    utilization: (month_spend_usd / budget * 100.0).clamp(0.0, 100.0),
-                    resets_at: opencode_shared::next_month_start_utc(),
-                    label: "mo-$".to_string(),
-                });
-            }
-        }
+        // Allowance percentages live only in the opencode console; local stats
+        // report $0 for Go. Reset times are fixed by the plan rules instead.
+        let all_utils: Vec<UtilizationWindow> = vec![];
+        let weekly_reset = opencode_shared::next_monday_utc();
+        let renewal = cfg.billing_day.and_then(opencode_shared::next_billing_date);
+        let next_reset = Some(renewal.map_or(weekly_reset, |r| r.min(weekly_reset)));
+        let reset_note = match renewal {
+            Some(r) => format!(
+                "weekly limit resets Mon 00:00 UTC · allowance renews {}",
+                r.with_timezone(&Local).format("%b %-d")
+            ),
+            None => "weekly limit resets Mon 00:00 UTC".to_string(),
+        };
 
         // Server-side rate-limit wall from the opencode log, if any.
         let hits = opencode_shared::recent_quota_hits(&db_path);
@@ -132,7 +132,7 @@ impl Adapter for GoAdapter {
                         h.hit_at.with_timezone(&Local).format("%H:%M")
                     )
                 })
-                .unwrap_or_default();
+                .unwrap_or(reset_note);
             (
                 AppStatus::Active {
                     today: Some(today),
@@ -160,6 +160,7 @@ impl Adapter for GoAdapter {
             status_message,
             plan: Some("Go".to_string()),
             subscription_cost_eur: cfg.subscription_cost_eur,
+            next_reset,
             last_updated: Utc::now(),
         })
     }

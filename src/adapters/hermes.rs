@@ -109,6 +109,7 @@ impl Adapter for HermesAdapter {
                 status_message: "state.db not found".to_string(),
                 plan: None,
                 subscription_cost_eur: cfg.subscription_cost_eur,
+                next_reset: None,
                 last_updated: Utc::now(),
             });
         };
@@ -149,6 +150,7 @@ impl Adapter for HermesAdapter {
             status_message: String::new(),
             plan,
             subscription_cost_eur: cfg.subscription_cost_eur,
+            next_reset: None,
             last_updated: Utc::now(),
         })
     }

@@ -112,6 +112,8 @@ pub struct AppInfo {
     /// Monthly subscription cost in EUR (set for subscription-based services).
     /// When present and > 0, shown instead of "sub" in the cost column.
     pub subscription_cost_eur: Option<f64>,
+    /// Known reset/renewal time when no utilization window carries one.
+    pub next_reset: Option<DateTime<Utc>>,
 }
 
 impl AppInfo {

@@ -31,6 +31,7 @@ fn info_with_daily_limit(daily_limit: Option<u64>) -> AppInfo {
         last_updated: Utc::now(),
         plan: None,
         subscription_cost_eur: None,
+        next_reset: None,
     }
 }
 

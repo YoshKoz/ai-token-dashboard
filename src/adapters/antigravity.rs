@@ -127,6 +127,7 @@ impl Adapter for AntigravityAdapter {
             status_message: msg,
             plan,
             subscription_cost_eur: cfg.subscription_cost_eur,
+            next_reset: None,
             last_updated: Utc::now(),
         })
     }

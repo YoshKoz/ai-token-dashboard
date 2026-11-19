@@ -64,6 +64,7 @@ pub enum SessionFilter {
 }
 
 /// Sum sessions whose providerID is NOT in KNOWN_PROVIDER_IDS (opencode, opencode-go).
+#[allow(dead_code)] // legacy reader, exercised by tests/opencode_test.rs
 pub fn query_other_provider_sessions(
     db_path: &PathBuf,
     today_start_ms: i64,
@@ -78,6 +79,135 @@ pub fn query_other_provider_sessions(
     )
 }
 
+/// One `opencode stats --models` row: (providerID, modelID, tokens).
+type ModelUsage = (String, String, TokenBreakdown);
+
+/// (fetched_at, today rows, month rows); shared by the four opencode adapters.
+type StatsSnapshot = (Instant, Vec<ModelUsage>, Vec<ModelUsage>);
+static STATS_CACHE: Mutex<Option<StatsSnapshot>> = Mutex::new(None);
+
+/// opencode 2.x stores messages in session_v2 tables (the legacy `message`
+/// table stopped updating), so usage comes from opencode's own aggregator.
+fn opencode_exe() -> Option<PathBuf> {
+    let shim = which::which("opencode").ok()?;
+    let npm_exe = shim
+        .parent()?
+        .join("node_modules/@opencode/cli/bin/opencode.exe");
+    Some(if npm_exe.exists() { npm_exe } else { shim })
+}
+
+/// `--days 0` starts at local midnight today; `--days N` (N = day of month)
+/// starts at the 1st, 00:00 local (verified against the JSON `range.from`).
+fn stats_models(days: u32) -> Result<Vec<ModelUsage>> {
+    let exe = opencode_exe().context("opencode not on PATH")?;
+    let out = std::process::Command::new(exe)
+        .args(["stats", "--models", "--json", "--limit", "1000", "--days"])
+        .arg(days.to_string())
+        .output()
+        .context("running opencode stats")?;
+    let json: serde_json::Value =
+        serde_json::from_slice(&out.stdout).context("parsing opencode stats JSON")?;
+    let rows = json
+        .get("models")
+        .and_then(|m| m.as_array())
+        .cloned()
+        .unwrap_or_default();
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let field = |k: &str| {
+                row.pointer(&format!("/model/{k}"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string()
+            };
+            let n = |p: &str| row.pointer(p).and_then(|v| v.as_u64()).unwrap_or(0);
+            (
+                field("providerID"),
+                field("id"),
+                TokenBreakdown {
+                    input: n("/tokens/input") + n("/tokens/reasoning"),
+                    output: n("/tokens/output"),
+                    cache_creation: n("/tokens/cache/write"),
+                    cache_read: n("/tokens/cache/read"),
+                    cost_usd: row.get("cost").and_then(|c| c.as_f64()).unwrap_or(0.0),
+                    // OpenCode calculates these from model pricing; they are not invoices.
+                    cost_exact: false,
+                },
+            )
+        })
+        .collect())
+}
+
+fn cached_stats() -> Result<(Vec<ModelUsage>, Vec<ModelUsage>)> {
+    let mut cache = STATS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, today, month)) = cache.as_ref() {
+        if at.elapsed() < Duration::from_secs(30) {
+            return Ok((today.clone(), month.clone()));
+        }
+    }
+    let today = stats_models(0)?;
+    let month = stats_models(Local::now().day())?;
+    *cache = Some((Instant::now(), today.clone(), month.clone()));
+    Ok((today, month))
+}
+
+/// Live (today, month) usage for one providerID via `opencode stats`.
+/// Same signature as the legacy reader so adapters swap one name.
+pub fn stats_sessions_by_provider(
+    _db_path: &PathBuf,
+    provider_id: &str,
+    _today_start_ms: i64,
+    _month_start_ms: i64,
+    filter: SessionFilter,
+) -> Result<(TokenBreakdown, TokenBreakdown)> {
+    query_stats(Some(provider_id), &filter)
+}
+
+/// Live usage for providers outside KNOWN_PROVIDER_IDS via `opencode stats`.
+pub fn stats_other_provider_sessions(
+    _db_path: &PathBuf,
+    _today_start_ms: i64,
+    _month_start_ms: i64,
+) -> Result<(TokenBreakdown, TokenBreakdown)> {
+    query_stats(None, &SessionFilter::All)
+}
+
+fn query_stats(
+    provider_id: Option<&str>,
+    filter: &SessionFilter,
+) -> Result<(TokenBreakdown, TokenBreakdown)> {
+    let (today_rows, month_rows) = cached_stats()?;
+    let sum = |rows: &[ModelUsage]| {
+        let mut total = TokenBreakdown::default();
+        for (provider, model, tokens) in rows {
+            let provider_matches = match provider_id {
+                Some(expected) => provider == expected,
+                None => !provider_is_known(provider),
+            };
+            let model_matches = match filter {
+                SessionFilter::All => true,
+                SessionFilter::FreeOnly => model_is_free(model),
+                SessionFilter::PaidOnly => !model_is_free(model),
+            };
+            if provider_matches && model_matches {
+                // Copilot usage draws on the subscription's credits; the list-price
+                // estimate opencode attaches is not money spent.
+                if provider == "github-copilot" {
+                    total.add(&TokenBreakdown { cost_usd: 0.0, ..tokens.clone() });
+                } else {
+                    total.add(tokens);
+                }
+            }
+        }
+        total
+    };
+    Ok((sum(&today_rows), sum(&month_rows)))
+}
+
+/// Legacy reader for the pre-2.x `message` table (kept for its fixture tests;
+/// opencode 2.x no longer writes this table).
+#[allow(dead_code)] // legacy reader, exercised by tests/opencode_test.rs
 fn query_assistant_messages(
     db_path: &PathBuf,
     provider_id: Option<&str>,
@@ -160,6 +290,7 @@ fn query_assistant_messages(
     Ok((today, month))
 }
 
+#[allow(dead_code)] // legacy reader, exercised by tests/opencode_test.rs
 pub fn query_sessions_by_provider(
     db_path: &PathBuf,
     provider_id: &str,
@@ -176,21 +307,35 @@ pub fn query_sessions_by_provider(
     )
 }
 
-/// First instant of next month (local) as UTC — used as the reset time for
-/// monthly spend-budget windows.
-pub fn next_month_start_utc() -> DateTime<Utc> {
-    let now = Local::now();
-    let (year, month) = if now.month() == 12 {
-        (now.year() + 1, 1)
-    } else {
-        (now.year(), now.month() + 1)
-    };
-    Local
-        .with_ymd_and_hms(year, month, 1, 0, 0, 0)
-        .single()
-        .map(|dt| dt.with_timezone(&Utc))
-        .unwrap_or_else(Utc::now)
+/// Go weekly limit: Monday 00:00 UTC (opencode.ai/docs/console/go).
+pub fn next_monday_utc() -> DateTime<Utc> {
+    let now = Utc::now();
+    let days = 7 - now.weekday().num_days_from_monday() as i64;
+    (now.date_naive() + chrono::Duration::days(days))
+        .and_hms_opt(0, 0, 0)
+        .map(|dt| dt.and_utc())
+        .unwrap_or(now)
 }
+
+/// Next local midnight on `day` of the month (clamped to month length).
+pub fn next_billing_date(day: u32) -> Option<DateTime<Utc>> {
+    let now = Local::now();
+    let (mut year, mut month) = (now.year(), now.month());
+    for _ in 0..2 {
+        let last = (28..=31)
+            .rev()
+            .find(|d| chrono::NaiveDate::from_ymd_opt(year, month, *d).is_some())?;
+        let candidate = Local
+            .with_ymd_and_hms(year, month, day.clamp(1, last), 0, 0, 0)
+            .single()?;
+        if candidate > now {
+            return Some(candidate.with_timezone(&Utc));
+        }
+        (year, month) = if month == 12 { (year + 1, 1) } else { (year, month + 1) };
+    }
+    None
+}
+
 
 pub fn today_month_start_ms() -> (i64, i64) {
     let local_now = Local::now();

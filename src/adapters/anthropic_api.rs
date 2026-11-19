@@ -134,6 +134,7 @@ fn info(cfg: &AppConfig, status_message: String, source: String) -> AppInfo {
         status_message,
         plan: Some("pay-as-you-go".to_string()),
         subscription_cost_eur: cfg.subscription_cost_eur,
+        next_reset: None,
         last_updated: Utc::now(),
     }
 }

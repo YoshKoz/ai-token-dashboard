@@ -60,6 +60,7 @@ impl Adapter for GeminiAdapter {
                 status_message: "quota exhausted (detected from CLI error file)".to_string(),
                 plan: None,
                 subscription_cost_eur: cfg.subscription_cost_eur,
+                next_reset: None,
                 last_updated: Utc::now(),
             });
         }
@@ -160,6 +161,7 @@ impl Adapter for GeminiAdapter {
             status_message: msg,
             plan,
             subscription_cost_eur: cfg.subscription_cost_eur,
+            next_reset: None,
             last_updated: Utc::now(),
         })
     }

@@ -68,6 +68,7 @@ impl Adapter for CursorAdapter {
                 status_message: "not installed".to_string(),
                 plan,
                 subscription_cost_eur: cfg.subscription_cost_eur,
+                next_reset: None,
                 last_updated: Utc::now(),
             });
         };
@@ -115,6 +116,7 @@ impl Adapter for CursorAdapter {
             status_message,
             plan,
             subscription_cost_eur: cfg.subscription_cost_eur,
+            next_reset: None,
             last_updated: Utc::now(),
         })
     }

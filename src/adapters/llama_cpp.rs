@@ -154,6 +154,7 @@ impl Adapter for LlamaCppAdapter {
             status_message: String::new(),
             plan: Some("local".to_string()),
             subscription_cost_eur: cfg.subscription_cost_eur,
+            next_reset: None,
             last_updated: Utc::now(),
         };
 

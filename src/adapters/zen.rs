@@ -43,6 +43,7 @@ impl Adapter for ZenAdapter {
                 status_message: "database not found".to_string(),
                 plan: Some("Zen".to_string()),
                 subscription_cost_eur: cfg.subscription_cost_eur,
+                next_reset: None,
                 last_updated: Utc::now(),
             });
         };
@@ -55,7 +56,7 @@ impl Adapter for ZenAdapter {
 
         let db_for_query = db_path.clone();
         let (mut today, mut month) = task::spawn_blocking(move || {
-            opencode_shared::query_sessions_by_provider(
+            opencode_shared::stats_sessions_by_provider(
                 &db_for_query,
                 &provider_id,
                 today_start_ms,
@@ -140,6 +141,7 @@ impl Adapter for ZenAdapter {
             status_message,
             plan: Some("Zen".to_string()),
             subscription_cost_eur: cfg.subscription_cost_eur,
+            next_reset: None,
             last_updated: Utc::now(),
         })
     }

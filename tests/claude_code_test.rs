@@ -73,6 +73,7 @@ async fn test_today_tokens_summed() {
         subscription_cost_eur: None,
         monthly_budget_usd: None,
         api_key_file: None,
+        billing_day: None,
     };
 
     let adapter = ClaudeCodeAdapter;
@@ -119,6 +120,7 @@ async fn test_monthly_excludes_prior_month() {
         subscription_cost_eur: None,
         monthly_budget_usd: None,
         api_key_file: None,
+        billing_day: None,
     };
 
     let adapter = ClaudeCodeAdapter;
@@ -165,6 +167,7 @@ async fn test_duplicate_message_ids_count_only_final_usage_once() {
         subscription_cost_eur: None,
         monthly_budget_usd: None,
         api_key_file: None,
+        billing_day: None,
     };
 
     let info = ClaudeCodeAdapter.collect(&cfg).await.unwrap();
@@ -203,6 +206,7 @@ async fn test_malformed_lines_skipped() {
         subscription_cost_eur: None,
         monthly_budget_usd: None,
         api_key_file: None,
+        billing_day: None,
     };
 
     let adapter = ClaudeCodeAdapter;
