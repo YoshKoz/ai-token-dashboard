@@ -24,6 +24,8 @@ pub struct AppConfig {
     pub api_key_file: Option<String>,
     /// Day of month the subscription renews (from receipts), for monthly resets.
     pub billing_day: Option<u32>,
+    /// Plan name override when the provider exposes none locally (e.g. `Go Plus`).
+    pub plan: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -41,6 +43,7 @@ impl Default for AppConfig {
             monthly_budget_usd: None,
             api_key_file: None,
             billing_day: None,
+            plan: None,
         }
     }
 }

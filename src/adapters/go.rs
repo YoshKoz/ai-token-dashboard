@@ -41,7 +41,7 @@ impl Adapter for GoAdapter {
                 monthly_limit: cfg.monthly_limit_tokens,
                 status,
                 status_message: "database not found".to_string(),
-                plan: Some("Go".to_string()),
+                plan: Some(cfg.plan.clone().unwrap_or_else(|| "Go".to_string())),
                 subscription_cost_eur: cfg.subscription_cost_eur,
                 next_reset: None,
                 last_updated: Utc::now(),
@@ -103,7 +103,7 @@ impl Adapter for GoAdapter {
         let next_reset = Some(renewal.map_or(weekly_reset, |r| r.min(weekly_reset)));
         let reset_note = match renewal {
             Some(r) => format!(
-                "weekly limit resets Mon 00:00 UTC · allowance renews {}",
+                "weekly limit resets Mon 00:00 UTC · monthly allowance resets {}",
                 r.with_timezone(&Local).format("%b %-d")
             ),
             None => "weekly limit resets Mon 00:00 UTC".to_string(),
@@ -158,7 +158,7 @@ impl Adapter for GoAdapter {
             monthly_limit: cfg.monthly_limit_tokens,
             status,
             status_message,
-            plan: Some("Go".to_string()),
+            plan: Some(cfg.plan.clone().unwrap_or_else(|| "Go".to_string())),
             subscription_cost_eur: cfg.subscription_cost_eur,
             next_reset,
             last_updated: Utc::now(),
