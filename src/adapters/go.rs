@@ -1,9 +1,10 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use chrono::{Local, Utc};
+use chrono::{DateTime, Local, Utc};
 use tokio::task;
 
 use crate::adapters::opencode_shared::{self, SessionFilter};
+use crate::adapters::provider_auth;
 use crate::adapters::Adapter;
 use crate::config::AppConfig;
 use crate::model::{AppInfo, AppStatus, Confidence, TokenBreakdown, UtilizationWindow};
@@ -95,19 +96,30 @@ impl Adapter for GoAdapter {
             };
         }
 
-        // Allowance percentages live only in the opencode console; local stats
-        // report $0 for Go. Reset times are fixed by the plan rules instead.
-        let all_utils: Vec<UtilizationWindow> = vec![];
-        let weekly_reset = opencode_shared::next_monday_utc();
-        let renewal = cfg.billing_day.and_then(opencode_shared::next_billing_date);
-        let next_reset = Some(renewal.map_or(weekly_reset, |r| r.min(weekly_reset)));
-        let reset_note = match renewal {
-            Some(r) => format!(
-                "weekly limit resets Mon 00:00 UTC · monthly allowance resets {}",
-                r.with_timezone(&Local).format("%b %-d")
-            ),
-            None => "weekly limit resets Mon 00:00 UTC".to_string(),
+        // Allowance meters live only in the opencode console API; local stats
+        // report $0 for Go. Fall back to the plan's fixed reset rules if the
+        // console login is missing or expired.
+        let live = fetch_console_status().await;
+        let (all_utils, next_reset, reset_note, live_plan) = match live {
+            Ok(status) => {
+                let note = status.note();
+                (status.windows(), None, note, status.plan_name())
+            }
+            Err(error) => {
+                let weekly_reset = opencode_shared::next_monday_utc();
+                let renewal = cfg.billing_day.and_then(opencode_shared::next_billing_date);
+                let note = format!("console usage unavailable ({error:#})");
+                (
+                    vec![],
+                    Some(renewal.map_or(weekly_reset, |r| r.min(weekly_reset))),
+                    note,
+                    None,
+                )
+            }
         };
+        let plan = live_plan
+            .or_else(|| cfg.plan.clone())
+            .unwrap_or_else(|| "Go".to_string());
 
         // Server-side rate-limit wall from the opencode log, if any.
         let hits = opencode_shared::recent_quota_hits(&db_path);
@@ -158,10 +170,135 @@ impl Adapter for GoAdapter {
             monthly_limit: cfg.monthly_limit_tokens,
             status,
             status_message,
-            plan: Some(cfg.plan.clone().unwrap_or_else(|| "Go".to_string())),
+            plan: Some(plan),
             subscription_cost_eur: cfg.subscription_cost_eur,
             next_reset,
             last_updated: Utc::now(),
         })
     }
+}
+
+const GO_STATUS_ENDPOINT: &str = "https://opencode.ai/console/api/go/status";
+const BILLING_STATUS_ENDPOINT: &str = "https://opencode.ai/console/api/billing/status";
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Meter {
+    resets_at: Option<DateTime<Utc>>,
+    limit_micro_cents: String,
+    used_micro_cents: String,
+}
+
+#[derive(serde::Deserialize)]
+struct Meters {
+    #[serde(rename = "fiveHour")]
+    five_hour: Option<Meter>,
+    week: Option<Meter>,
+    month: Option<Meter>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Access {
+    ends_at: Option<DateTime<Utc>>,
+    meters: Meters,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GoStatus {
+    product: Option<String>,
+    #[serde(default)]
+    cancel_at_period_end: bool,
+    access: Option<Access>,
+    #[serde(skip)]
+    available_usd: Option<f64>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BillingStatus {
+    available_micro_cents: Option<String>,
+}
+
+/// Console amounts are micro-cents: 1 USD = 100 cents = 1e8 micro-cents.
+fn micro_cents_to_usd(raw: &str) -> Option<f64> {
+    raw.parse::<f64>().ok().map(|v| v / 1e8)
+}
+
+impl GoStatus {
+    fn plan_name(&self) -> Option<String> {
+        match self.product.as_deref()? {
+            "go-plus" => Some("Go Plus".to_string()),
+            "go" => Some("Go".to_string()),
+            other => Some(other.to_string()),
+        }
+    }
+
+    fn windows(&self) -> Vec<UtilizationWindow> {
+        let Some(access) = &self.access else {
+            return vec![];
+        };
+        let m = &access.meters;
+        [(&m.five_hour, "5h"), (&m.week, "wk"), (&m.month, "mo")]
+            .into_iter()
+            .filter_map(|(meter, label)| {
+                let meter = meter.as_ref()?;
+                let limit = micro_cents_to_usd(&meter.limit_micro_cents)?;
+                let used = micro_cents_to_usd(&meter.used_micro_cents)?;
+                if limit <= 0.0 {
+                    return None;
+                }
+                Some(UtilizationWindow {
+                    utilization: (used / limit * 100.0).clamp(0.0, 100.0),
+                    // A 5h window that has not started has no reset; an already
+                    // passed instant renders as "no active window".
+                    resets_at: meter.resets_at.unwrap_or_else(Utc::now),
+                    label: label.to_string(),
+                })
+            })
+            .collect()
+    }
+
+    fn note(&self) -> String {
+        let mut parts = vec![];
+        if let Some(end) = self.access.as_ref().and_then(|a| a.ends_at) {
+            let end = end.with_timezone(&Local).format("%b %-d %H:%M");
+            parts.push(if self.cancel_at_period_end {
+                format!("cancelled, ends {end}")
+            } else {
+                format!("renews {end}")
+            });
+        }
+        if let Some(usd) = self.available_usd {
+            parts.push(format!("extra-usage credit ${usd:.2}"));
+        }
+        parts.join(" · ")
+    }
+}
+
+/// Uses opencode's own console login (integration `opencode`, OAuth); opencode
+/// refreshes that token itself, so an expired one means opencode was idle.
+async fn fetch_console_status() -> Result<GoStatus> {
+    let token = provider_auth::opencode_credential("opencode", "access")
+        .context("no OpenCode Console login in opencode")?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(8))
+        .user_agent("ai-token-dashboard")
+        .build()?;
+    let get = |url: &'static str| client.get(url).bearer_auth(&token).send();
+    let resp = get(GO_STATUS_ENDPOINT).await?;
+    if !resp.status().is_success() {
+        anyhow::bail!("go/status HTTP {}", resp.status().as_u16());
+    }
+    let mut status: GoStatus = resp.json().await.context("parsing go/status")?;
+    if let Ok(resp) = get(BILLING_STATUS_ENDPOINT).await {
+        if let Ok(billing) = resp.json::<BillingStatus>().await {
+            status.available_usd = billing
+                .available_micro_cents
+                .as_deref()
+                .and_then(micro_cents_to_usd);
+        }
+    }
+    Ok(status)
 }
