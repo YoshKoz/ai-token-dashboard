@@ -77,6 +77,56 @@ fn util_color(pct: f64) -> Color {
     }
 }
 
+fn provider_color(id: &str) -> Color {
+    match id {
+        "claude_code" | "anthropic_api" => Color::Rgb(235, 125, 78),
+        "codex" | "opencode" | "go" | "zen" | "opencode_other" => Color::Rgb(86, 214, 170),
+        "gemini" | "antigravity" => Color::Rgb(94, 164, 255),
+        "github_copilot" | "copilot" => Color::Rgb(192, 125, 255),
+        "deepseek" => Color::Rgb(80, 145, 255),
+        "elevenlabs" => Color::Rgb(245, 185, 75),
+        "llama_cpp" => Color::Rgb(95, 210, 220),
+        "hermes" => Color::Rgb(235, 105, 175),
+        _ => Color::Rgb(125, 200, 245),
+    }
+}
+
+fn gradient_bar(ratio: f64, width: usize) -> Vec<Span<'static>> {
+    let filled = (ratio.clamp(0.0, 1.0) * width as f64).round() as usize;
+    (0..width)
+        .map(|index| {
+            if index >= filled {
+                return Span::styled("░", Style::default().fg(Color::Rgb(55, 68, 82)));
+            }
+
+            let position = index as f64 / width.saturating_sub(1).max(1) as f64;
+            let (red, green, blue) = if position < 0.5 {
+                let blend = position * 2.0;
+                (255, (70.0 + 165.0 * blend) as u8, 70)
+            } else {
+                let blend = (position - 0.5) * 2.0;
+                (
+                    (255.0 - 180.0 * blend) as u8,
+                    235,
+                    (70.0 + 125.0 * blend) as u8,
+                )
+            };
+            Span::styled("█", Style::default().fg(Color::Rgb(red, green, blue)))
+        })
+        .collect()
+}
+
+fn gradient_quota_line(ratio: f64, utilization: f64, suffix: String) -> Line<'static> {
+    let mut spans = gradient_bar(ratio, BAR_WIDTH);
+    spans.push(Span::styled(
+        suffix,
+        Style::default()
+            .fg(util_color(utilization))
+            .add_modifier(Modifier::BOLD),
+    ));
+    Line::from(spans)
+}
+
 pub fn render(f: &mut Frame, app: &App) {
     let area = f.area();
     let theme = app.theme();
@@ -86,7 +136,7 @@ pub fn render(f: &mut Frame, app: &App) {
         .constraints([
             Constraint::Length(3),
             Constraint::Min(0),
-            Constraint::Length(2),
+            Constraint::Length(6),
             Constraint::Length(3),
         ])
         .split(area);
@@ -120,7 +170,7 @@ fn render_header(f: &mut Frame, area: Rect) {
 }
 
 fn render_table(f: &mut Frame, area: Rect, app: &App, theme: &ColorTheme) {
-    let header_cells = ["Tool", "Quota", "Tokens/mo", "Cost", "Plan", "Resets"]
+    let header_cells = ["Provider", "Quota / usage status", "Tokens/mo", "Cost", "Plan", "Next reset"]
         .iter()
         .map(|h| {
             Cell::from(*h).style(
@@ -156,12 +206,12 @@ fn render_table(f: &mut Frame, area: Rect, app: &App, theme: &ColorTheme) {
     };
 
     let widths = [
-        Constraint::Length(17),
-        Constraint::Min(22),
+        Constraint::Length(19),
+        Constraint::Fill(3),
         Constraint::Length(12),
         Constraint::Length(10),
-        Constraint::Length(13),
-        Constraint::Length(12),
+        Constraint::Fill(1),
+        Constraint::Length(14),
     ];
 
     let table = Table::new(rows, widths)
@@ -172,7 +222,7 @@ fn render_table(f: &mut Frame, area: Rect, app: &App, theme: &ColorTheme) {
                 .border_type(BorderType::Rounded)
                 .border_style(Style::default().fg(theme.border))
                 .title(Span::styled(
-                    " Tools ",
+                    " Usage overview ",
                     Style::default()
                         .fg(Color::White)
                         .add_modifier(Modifier::BOLD),
@@ -224,20 +274,24 @@ fn quota_cell_for(info: &AppInfo, theme: &ColorTheme, selected: bool) -> (Cell<'
                         Some(ratio) => {
                             let pct = ratio * 100.0;
                             let remaining = (100.0 - pct).max(0.0);
-                            let bar = progress_bar((remaining / 100.0).clamp(0.0, 1.0), BAR_WIDTH);
-                            let text = format!("{} {:3.0}%left mo", bar, remaining);
                             (
-                                Cell::from(text).style(Style::default().fg(util_color(pct))),
+                                Cell::from(gradient_quota_line(
+                                    remaining / 100.0,
+                                    pct,
+                                    format!(" {:3.0}%left mo", remaining),
+                                )),
                                 1,
                             )
                         }
                         None => match (info.pct_daily(), info.today_total()) {
                             (Some(ratio), Some(n)) => {
                                 let pct = ratio * 100.0;
-                                let bar = progress_bar(ratio, BAR_WIDTH);
-                                let text = format!("{} {:3.0}% {:>8}", bar, pct, fmt_tokens(n));
                                 (
-                                    Cell::from(text).style(Style::default().fg(util_color(pct))),
+                                    Cell::from(gradient_quota_line(
+                                        ratio,
+                                        pct,
+                                        format!(" {:3.0}% {:>8}", pct, fmt_tokens(n)),
+                                    )),
                                     1,
                                 )
                             }
@@ -289,8 +343,26 @@ fn quota_cell_for(info: &AppInfo, theme: &ColorTheme, selected: bool) -> (Cell<'
 }
 
 fn build_row(info: &AppInfo, selected: bool, eur_per_usd: f64, theme: &ColorTheme) -> Row<'static> {
-    let name_cell = Cell::from(info.display_name).style(Style::default().fg(Color::White));
-    let dash = || Cell::from("─").style(Style::default().fg(theme.dim_fg(selected)));
+    let (glyph, color) = match &info.status {
+        AppStatus::Active { .. } => ("\u{f058}", Color::Green),
+        AppStatus::QuotaExhausted { .. } => ("\u{f05e}", Color::Red),
+        AppStatus::InstalledNoSource => ("\u{f071}", Color::Yellow),
+        AppStatus::NotInstalled => ("\u{f056}", theme.dim_fg(selected)),
+        AppStatus::Unsupported => ("\u{f059}", Color::LightBlue),
+    };
+    let name_color = provider_color(info.id);
+    let name_cell = Cell::from(Line::from(vec![
+        Span::styled(glyph, Style::default().fg(color)),
+        Span::styled(
+            format!(" {}", info.display_name),
+            Style::default().fg(name_color).add_modifier(Modifier::BOLD),
+        ),
+    ]));
+    let missing = |label| Cell::from(label).style(Style::default().fg(theme.dim_fg(selected)));
+    let plan_cell = match &info.plan {
+        Some(plan) => Cell::from(capitalize(plan)).style(Style::default().fg(Color::Cyan)),
+        None => missing("─"),
+    };
 
     let (quota_cell, height) = quota_cell_for(info, theme, selected);
 
@@ -300,39 +372,18 @@ fn build_row(info: &AppInfo, selected: bool, eur_per_usd: f64, theme: &ColorThem
         } => {
             let tokens_cell = match month.as_ref().map(|m| m.total()) {
                 // Show explicit 0 when the source exists but had no usage.
-                Some(t) => Cell::from(fmt_tokens(t)).style(Style::default().fg(Color::White)),
-                _ => dash(),
+                Some(t) => {
+                    Cell::from(fmt_tokens(t)).style(Style::default().fg(Color::Rgb(205, 150, 255)))
+                }
+                _ => missing("─"),
             };
 
             let cost_cell = cost_cell(info, month.as_ref(), eur_per_usd, theme);
 
-            let plan_cell = match &info.plan {
-                Some(p) => Cell::from(p.clone()).style(Style::default().fg(Color::Cyan)),
-                None => dash(),
-            };
-
-            // Show the most imminent reset across all windows
-            let resets_at = if let AppStatus::Active {
-                session_util,
-                week_util,
-                all_utils,
-                ..
-            } = &info.status
-            {
-                all_utils
-                    .iter()
-                    .map(|u| u.resets_at)
-                    .chain(session_util.as_ref().map(|u| u.resets_at))
-                    .chain(week_util.as_ref().map(|u| u.resets_at))
-                    .min()
-            } else {
-                None
-            };
-
-            let reset_cell = match resets_at {
+            let reset_cell = match next_reset(&info.status) {
                 Some(t) => Cell::from(format_reset(Some(&t)))
-                    .style(Style::default().fg(theme.dim_fg(selected))),
-                None => dash(),
+                    .style(Style::default().fg(Color::Rgb(100, 190, 245))),
+                None => missing("─"),
             };
 
             Row::new(vec![
@@ -346,27 +397,81 @@ fn build_row(info: &AppInfo, selected: bool, eur_per_usd: f64, theme: &ColorThem
             .height(height)
         }
         AppStatus::QuotaExhausted { reset_at, .. } => {
-            let reset_cell =
-                Cell::from(format_reset(reset_at.as_ref())).style(Style::default().fg(Color::Red));
+            let reset_cell = match reset_at {
+                Some(reset) => Cell::from(format_reset(Some(reset))).style(Style::default().fg(Color::Red)),
+                None => missing("─"),
+            };
             Row::new(vec![
                 name_cell,
                 quota_cell,
-                dash(),
-                dash(),
-                dash(),
+                missing("─"),
+                cost_cell(info, None, eur_per_usd, theme),
+                plan_cell,
                 reset_cell,
             ])
             .height(height)
         }
-        _ => Row::new(vec![name_cell, quota_cell, dash(), dash(), dash(), dash()]).height(height),
+        _ => Row::new(vec![
+            name_cell,
+            quota_cell,
+            missing("─"),
+            cost_cell(info, None, eur_per_usd, theme),
+            plan_cell,
+            missing("─"),
+        ])
+        .height(height),
     }
+}
+
+fn group_digits(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn capitalize(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// Earliest reset still in the future; an expired window (e.g. an idle 5h
+/// session) has nothing pending, so the next real reset is shown instead.
+fn next_reset(status: &AppStatus) -> Option<chrono::DateTime<Utc>> {
+    let AppStatus::Active {
+        session_util,
+        week_util,
+        all_utils,
+        ..
+    } = status
+    else {
+        return None;
+    };
+    let now = Utc::now();
+    all_utils
+        .iter()
+        .chain(session_util.as_ref())
+        .chain(week_util.as_ref())
+        .map(|u| u.resets_at)
+        .filter(|t| *t > now)
+        .min()
 }
 
 fn quota_bar_cell(utilization: f64, window_label: &str) -> Cell<'static> {
     let remaining = (100.0 - utilization).max(0.0);
-    let bar = progress_bar((remaining / 100.0).clamp(0.0, 1.0), BAR_WIDTH);
-    let text = format!("{} {:3.0}%left {}", bar, remaining, window_label);
-    Cell::from(text).style(Style::default().fg(util_color(utilization)))
+    Cell::from(gradient_quota_line(
+        remaining / 100.0,
+        utilization,
+        format!(" {:3.0}%left {}", remaining, window_label),
+    ))
 }
 
 fn dual_quota_cell(
@@ -375,14 +480,19 @@ fn dual_quota_cell(
 ) -> (Cell<'static>, u16) {
     let rem1 = (100.0 - session.utilization).max(0.0);
     let rem2 = (100.0 - week.utilization).max(0.0);
-    let bar1 = progress_bar((rem1 / 100.0).clamp(0.0, 1.0), BAR_WIDTH);
-    let bar2 = progress_bar((rem2 / 100.0).clamp(0.0, 1.0), BAR_WIDTH);
-    let line1 = format!("{} {:3.0}%left {}", bar1, rem1, session.label);
-    let line2 = format!("{} {:3.0}%left {}", bar2, rem2, week.label);
-    let text = format!("{}\n{}", line1, line2);
-    let max_util = session.utilization.max(week.utilization);
     (
-        Cell::from(text).style(Style::default().fg(util_color(max_util))),
+        Cell::from(vec![
+            gradient_quota_line(
+                rem1 / 100.0,
+                session.utilization,
+                format!(" {:3.0}%left {}", rem1, session.label),
+            ),
+            gradient_quota_line(
+                rem2 / 100.0,
+                week.utilization,
+                format!(" {:3.0}%left {}", rem2, week.label),
+            ),
+        ]),
         2,
     )
 }
@@ -397,22 +507,19 @@ fn multi_quota_cell(
             1,
         );
     }
-    let capped = utils.iter().take(3).collect::<Vec<_>>();
-    let height = capped.len() as u16;
-    let text = capped
+    let height = utils.len() as u16;
+    let lines = utils
         .iter()
         .map(|u| {
             let remaining = (100.0 - u.utilization).max(0.0);
-            let bar = progress_bar((remaining / 100.0).clamp(0.0, 1.0), BAR_WIDTH);
-            format!("{} {:3.0}%left {}", bar, remaining, u.label)
+            gradient_quota_line(
+                remaining / 100.0,
+                u.utilization,
+                format!(" {:3.0}%left {}", remaining, u.label),
+            )
         })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let max_util = utils.iter().map(|u| u.utilization).fold(0.0, f64::max);
-    (
-        Cell::from(text).style(Style::default().fg(util_color(max_util))),
-        height,
-    )
+        .collect::<Vec<_>>();
+    (Cell::from(lines), height)
 }
 
 fn is_free_plan(plan: Option<&str>) -> bool {
@@ -465,8 +572,13 @@ fn cost_cell(
             return Cell::from(text).style(Style::default().fg(color));
         }
     }
-    // No source-backed price: a dash is more accurate than guessing "sub".
-    Cell::from("─").style(Style::default().fg(theme.separator))
+    let label = match info.plan.as_deref() {
+        Some(plan) if plan.eq_ignore_ascii_case("free") => "Free",
+        Some(plan) if plan.eq_ignore_ascii_case("local") => "Local",
+        Some(plan) if plan == "prepaid" || plan == "pay-as-you-go" => "Per use",
+        _ => "─",
+    };
+    Cell::from(label).style(Style::default().fg(theme.dim))
 }
 
 fn cost_stdout(
@@ -522,7 +634,7 @@ fn format_reset(reset_at: Option<&chrono::DateTime<Utc>>) -> String {
 fn render_detail(f: &mut Frame, area: Rect, app: &App, theme: &ColorTheme) {
     let info = app.infos.get(app.selected);
     let text = match info {
-        None => Line::from(""),
+        None => vec![Line::from("Waiting for provider data")],
         Some(i) => {
             let mut spans = vec![Span::styled(
                 i.display_name,
@@ -549,11 +661,12 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App, theme: &ColorTheme) {
             };
             if let Some(s) = src {
                 spans.push(Span::styled(
-                    format!("  src:{}", s),
+                    format!("  Source: {}", s),
                     Style::default().fg(theme.dim),
                 ));
             }
 
+            let identity = Line::from(std::mem::take(&mut spans));
             if let AppStatus::Active {
                 today,
                 month,
@@ -564,13 +677,13 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App, theme: &ColorTheme) {
             {
                 if let Some(t) = today {
                     spans.push(Span::styled(
-                        format!("  today:{}", fmt_tokens(t.total())),
+                        format!("Today: {} tokens", group_digits(t.total())),
                         Style::default().fg(Color::White),
                     ));
                 }
                 if let Some(m) = month {
                     spans.push(Span::styled(
-                        format!("  mo:{}", fmt_tokens(m.total())),
+                        format!("  This month: {} tokens", group_digits(m.total())),
                         Style::default().fg(Color::White),
                     ));
                 }
@@ -583,13 +696,13 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App, theme: &ColorTheme) {
                         theme.dim
                     };
                     let remaining = (100.0 - u.utilization).max(0.0);
+                    let reset = if u.resets_at <= Utc::now() {
+                        "no active window".to_string()
+                    } else {
+                        format!("resets {}", format_reset(Some(&u.resets_at)))
+                    };
                     spans.push(Span::styled(
-                        format!(
-                            "  {}:{:.0}%left →{}",
-                            u.label,
-                            remaining,
-                            format_reset(Some(&u.resets_at))
-                        ),
+                        format!("  {}: {:.0}% left, {}", u.label, remaining, reset),
                         Style::default().fg(color),
                     ));
                 }
@@ -607,22 +720,21 @@ fn render_detail(f: &mut Frame, area: Rect, app: &App, theme: &ColorTheme) {
                 }
             }
 
-            if !i.status_message.is_empty() {
-                spans.push(Span::styled(
-                    format!("  · {}", i.status_message),
-                    Style::default().fg(theme.dim),
-                ));
-            }
             let updated = i.last_updated.with_timezone(&Local).format("%H:%M:%S");
-            spans.push(Span::styled(
-                format!("  ↻{}", updated),
+            let mut lines = vec![identity, Line::from(spans)];
+            if !i.status_message.is_empty() {
+                lines.push(Line::styled(i.status_message.as_str(), Style::default().fg(theme.dim)));
+            }
+            lines.push(Line::styled(
+                format!("Source timestamp {updated}  │  /mo = configured subscription"),
                 Style::default().fg(theme.dim),
             ));
-            Line::from(spans)
+            lines
         }
     };
     let para = Paragraph::new(text)
-        .block(Block::default().borders(Borders::NONE))
+        .block(Block::default().borders(Borders::ALL).border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(theme.border)).title(" Selected provider "))
         .wrap(Wrap { trim: true })
         .style(Style::default());
     f.render_widget(para, area);
@@ -815,17 +927,11 @@ pub fn render_once_stdout(infos: &[AppInfo], eur_per_usd: f64) {
                 all_utils,
                 ..
             } => {
-                let resets_at = all_utils
-                    .iter()
-                    .map(|u| u.resets_at)
-                    .chain(session_util.as_ref().map(|u| u.resets_at))
-                    .chain(week_util.as_ref().map(|u| u.resets_at))
-                    .min();
+                let resets_at = next_reset(&info.status);
 
                 let quota = if !all_utils.is_empty() {
                     all_utils
                         .iter()
-                        .take(2)
                         .map(|u| {
                             let remaining = (100.0 - u.utilization).max(0.0);
                             let bar = progress_bar((remaining / 100.0).clamp(0.0, 1.0), 8);
@@ -853,13 +959,13 @@ pub fn render_once_stdout(infos: &[AppInfo], eur_per_usd: f64) {
                 };
 
                 let tokens = match month.as_ref().map(|m| m.total()) {
-                    Some(t) if t > 0 => fmt_tokens(t),
+                    Some(t) => fmt_tokens(t),
                     _ => "─".to_string(),
                 };
 
                 let cost = cost_stdout(info, month.as_ref(), eur_per_usd);
 
-                let plan = info.plan.as_deref().unwrap_or("─");
+                let plan = info.plan.as_deref().map_or("─".to_string(), capitalize);
                 let resets = format_reset(resets_at.as_ref());
 
                 println!(

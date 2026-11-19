@@ -20,6 +20,24 @@ fn db_path() -> Option<PathBuf> {
     candidates.into_iter().flatten().find(|path| path.exists())
 }
 
+/// `model.provider` from the config.yaml next to state.db.
+fn default_provider(db: &std::path::Path) -> Option<String> {
+    let text = std::fs::read_to_string(db.with_file_name("config.yaml")).ok()?;
+    let mut in_model = false;
+    for line in text.lines() {
+        if !line.starts_with(' ') && !line.is_empty() {
+            in_model = line.trim_end() == "model:";
+            continue;
+        }
+        if in_model {
+            if let Some(v) = line.trim().strip_prefix("provider:") {
+                return Some(v.trim().trim_matches(['"', '\'']).to_string());
+            }
+        }
+    }
+    None
+}
+
 /// Local-midnight and first-of-month as epoch seconds (hermes stores started_at as REAL epoch secs).
 fn today_month_start_secs() -> (f64, f64) {
     let now = Local::now();
@@ -95,6 +113,10 @@ impl Adapter for HermesAdapter {
             });
         };
 
+        let plan = default_provider(&db).map(|p| match p.as_str() {
+            "llama-server" | "llama.cpp" | "ollama" | "lmstudio" => "local".to_string(),
+            _ => p,
+        });
         let source = db.to_string_lossy().to_string();
         let (today_s, month_s) = today_month_start_secs();
         let db2 = db.clone();
@@ -125,7 +147,7 @@ impl Adapter for HermesAdapter {
                 confidence: Confidence::High,
             },
             status_message: String::new(),
-            plan: None,
+            plan,
             subscription_cost_eur: cfg.subscription_cost_eur,
             last_updated: Utc::now(),
         })

@@ -99,7 +99,7 @@ fn describe(balance: &BalanceResponse) -> String {
     if balance.is_available {
         format!("{amount} left")
     } else {
-        format!("{amount} — out of credit, top up to use the API")
+        format!("out of credit ({amount})")
     }
 }
 
@@ -164,7 +164,7 @@ mod tests {
     #[test]
     fn signed_zero_is_normalized() {
         let text = describe(&balance(false, &[("-0.00", "USD")]));
-        assert_eq!(text, "0.00 USD — out of credit, top up to use the API");
+        assert_eq!(text, "out of credit (0.00 USD)");
     }
 
     #[test]

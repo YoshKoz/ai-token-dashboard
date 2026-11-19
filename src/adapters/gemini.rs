@@ -139,7 +139,7 @@ impl Adapter for GeminiAdapter {
             )
         } else if binary.is_some() || data_dir_exists {
             let message = match latest_session_date() {
-                Some(date) => format!("no token usage this month (last session file {date})"),
+                Some(date) => format!("idle since {date}"),
                 None => "no Gemini sessions found".to_string(),
             };
             (AppStatus::InstalledNoSource, message)

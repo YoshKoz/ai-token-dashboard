@@ -125,9 +125,22 @@ impl Adapter for CopilotAdapter {
         }
         windows.sort_by(|a, b| b.utilization.total_cmp(&a.utilization));
 
+        // copilot_plan is "individual" for Free, Pro and Pro+ alike; the premium
+        // allowance identifies the tier (docs.github.com: Pro 300, Pro+ 1500).
+        let plan = match user
+            .quota_snapshots
+            .get("premium_interactions")
+            .map(|s| s.entitlement as u64)
+        {
+            Some(1500) => Some("Pro+".to_string()),
+            Some(300) => Some("Pro".to_string()),
+            Some(50) => Some("Free".to_string()),
+            _ => user.copilot_plan.clone(),
+        };
+
         Ok(info(
             cfg,
-            user.copilot_plan.clone(),
+            plan,
             windows,
             message,
             USER_ENDPOINT.to_string(),
