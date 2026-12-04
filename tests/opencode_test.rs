@@ -163,25 +163,90 @@ fn test_mixed_provider_session_attributes_each_response() {
     let conn = Connection::open(&db_path).unwrap();
     let now_ms = Utc::now().timestamp_millis();
     let month_start_ms = now_ms - 1000;
-    insert_session(
+    insert_session(&conn, "mixed", now_ms, "opencode-go", "qwen", 9_999, 9.99);
+    insert_assistant_message(
         &conn,
+        "go",
         "mixed",
         now_ms,
         "opencode-go",
         "qwen",
-        9_999,
-        9.99,
+        100,
+        50,
+        0,
+        0,
+        0,
+        0.1,
     );
-    insert_assistant_message(&conn, "go", "mixed", now_ms, "opencode-go", "qwen", 100, 50, 0, 0, 0, 0.1);
-    insert_assistant_message(&conn, "other", "mixed", now_ms, "llama-server", "local", 200, 100, 0, 0, 0, 0.2);
-    insert_assistant_message(&conn, "free", "mixed", now_ms, "opencode", "space-bunny-free", 300, 150, 0, 0, 0, 0.0);
-    insert_assistant_message(&conn, "zen", "mixed", now_ms, "opencode", "claude-fable-5", 400, 200, 0, 0, 0, 0.4);
+    insert_assistant_message(
+        &conn,
+        "other",
+        "mixed",
+        now_ms,
+        "llama-server",
+        "local",
+        200,
+        100,
+        0,
+        0,
+        0,
+        0.2,
+    );
+    insert_assistant_message(
+        &conn,
+        "free",
+        "mixed",
+        now_ms,
+        "opencode",
+        "space-bunny-free",
+        300,
+        150,
+        0,
+        0,
+        0,
+        0.0,
+    );
+    insert_assistant_message(
+        &conn,
+        "zen",
+        "mixed",
+        now_ms,
+        "opencode",
+        "claude-fable-5",
+        400,
+        200,
+        0,
+        0,
+        0,
+        0.4,
+    );
     drop(conn);
 
-    let (_, go) = query_sessions_by_provider(&db_path, "opencode-go", now_ms, month_start_ms, SessionFilter::All).unwrap();
+    let (_, go) = query_sessions_by_provider(
+        &db_path,
+        "opencode-go",
+        now_ms,
+        month_start_ms,
+        SessionFilter::All,
+    )
+    .unwrap();
     let (_, other) = query_other_provider_sessions(&db_path, now_ms, month_start_ms).unwrap();
-    let (_, free) = query_sessions_by_provider(&db_path, "opencode", now_ms, month_start_ms, SessionFilter::FreeOnly).unwrap();
-    let (_, zen) = query_sessions_by_provider(&db_path, "opencode", now_ms, month_start_ms, SessionFilter::PaidOnly).unwrap();
+    let (_, free) = query_sessions_by_provider(
+        &db_path,
+        "opencode",
+        now_ms,
+        month_start_ms,
+        SessionFilter::FreeOnly,
+    )
+    .unwrap();
+    let (_, zen) = query_sessions_by_provider(
+        &db_path,
+        "opencode",
+        now_ms,
+        month_start_ms,
+        SessionFilter::PaidOnly,
+    )
+    .unwrap();
     assert_eq!(go.total(), 150);
     assert_eq!(go.cost_usd, 0.1);
     assert_eq!(other.total(), 300);
@@ -205,12 +270,47 @@ fn test_new_free_model_suffix_is_not_misclassified_as_paid() {
     let conn = Connection::open(&db_path).unwrap();
     let now_ms = Utc::now().timestamp_millis();
     let month_start_ms = now_ms - 1000;
-    insert_session(&conn, "free-session", now_ms, "opencode", "space-bunny-free", 450, 0.0);
-    insert_assistant_message(&conn, "free-response", "free-session", now_ms, "opencode", "space-bunny-free", 300, 150, 0, 0, 0, 0.0);
+    insert_session(
+        &conn,
+        "free-session",
+        now_ms,
+        "opencode",
+        "space-bunny-free",
+        450,
+        0.0,
+    );
+    insert_assistant_message(
+        &conn,
+        "free-response",
+        "free-session",
+        now_ms,
+        "opencode",
+        "space-bunny-free",
+        300,
+        150,
+        0,
+        0,
+        0,
+        0.0,
+    );
     drop(conn);
 
-    let (_, free) = query_sessions_by_provider(&db_path, "opencode", now_ms, month_start_ms, SessionFilter::FreeOnly).unwrap();
-    let (_, paid) = query_sessions_by_provider(&db_path, "opencode", now_ms, month_start_ms, SessionFilter::PaidOnly).unwrap();
+    let (_, free) = query_sessions_by_provider(
+        &db_path,
+        "opencode",
+        now_ms,
+        month_start_ms,
+        SessionFilter::FreeOnly,
+    )
+    .unwrap();
+    let (_, paid) = query_sessions_by_provider(
+        &db_path,
+        "opencode",
+        now_ms,
+        month_start_ms,
+        SessionFilter::PaidOnly,
+    )
+    .unwrap();
     assert_eq!(free.total(), 450);
     assert!(paid.is_empty());
 }

@@ -101,20 +101,17 @@ async fn fetch_live() -> Result<Live> {
     })
 }
 
-fn live_display(
-    live: &Live,
-) -> (
-    String,
-    Option<TokenBreakdown>,
-    Option<TokenBreakdown>,
-) {
+fn live_display(live: &Live) -> (String, Option<TokenBreakdown>, Option<TokenBreakdown>) {
     let port = live.base.rsplit(':').next().unwrap_or("");
     let mut message = match (&live.router, &live.model) {
         (Some((total, loaded)), _) if loaded.is_empty() => {
             format!("router :{port} up · {total} models, none loaded")
         }
         (Some((total, loaded)), _) => {
-            format!("router :{port} up · {total} models, loaded: {}", loaded.join(", "))
+            format!(
+                "router :{port} up · {total} models, loaded: {}",
+                loaded.join(", ")
+            )
         }
         (None, Some(model)) => format!("server :{port} up · {model}"),
         (None, None) => format!("server :{port} up"),
@@ -185,7 +182,8 @@ impl Adapter for LlamaCppAdapter {
             }
             Err(_) => Ok(AppInfo {
                 status: AppStatus::InstalledNoSource,
-                status_message: "no llama-server API responding (checked :9091 :8080 :8081 :8787)".to_string(),
+                status_message: "no llama-server API responding (checked :9091 :8080 :8081 :8787)"
+                    .to_string(),
                 ..base
             }),
         }

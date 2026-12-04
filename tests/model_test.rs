@@ -42,5 +42,8 @@ fn missing_daily_limit_does_not_invent_a_quota() {
 
 #[test]
 fn explicit_daily_limit_still_produces_a_ratio() {
-    assert_eq!(info_with_daily_limit(Some(100_000_000)).pct_daily(), Some(0.5));
+    assert_eq!(
+        info_with_daily_limit(Some(100_000_000)).pct_daily(),
+        Some(0.5)
+    );
 }
