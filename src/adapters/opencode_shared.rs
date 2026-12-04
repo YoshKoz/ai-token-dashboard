@@ -42,15 +42,10 @@ pub fn find_db_path() -> Option<PathBuf> {
     }
 }
 
-/// Known free model IDs provided by OpenCode's public tier (no API key needed).
-/// Zen and other paid models share the `opencode` providerID, so we distinguish them
-/// by model ID.
-const FREE_MODEL_IDS: &[&str] = &[
-    "deepseek-v4-flash-free",
-    "nemotron-3-ultra-free",
-    "north-mini-code-free",
-    "gpt-4-mini",
-];
+/// Current and historical free IDs without a `-free` suffix. Most free models
+/// are recognized by suffix; Big Pickle is an exception in the current catalog.
+/// Keep legacy IDs so older sessions retain their original free classification.
+const FREE_MODEL_IDS: &[&str] = &["big-pickle", "gpt-4-mini"];
 
 const KNOWN_PROVIDER_IDS: &[&str] = &["opencode", "opencode-go"];
 
@@ -335,7 +330,6 @@ pub fn next_billing_date(day: u32) -> Option<DateTime<Utc>> {
     }
     None
 }
-
 
 pub fn today_month_start_ms() -> (i64, i64) {
     let local_now = Local::now();

@@ -4,22 +4,29 @@ Native Rust TUI dashboard showing token usage across AI CLI tools.
 
 ## Supported tools
 
-| Tool | Token source | Status |
-|------|-------------|--------|
-| Claude Code | `~/.claude/projects/**/*.jsonl` + `api/oauth/usage` quota | ✅ Full token + live 5h/7d quota |
-| OpenCode | `~/.local/share/opencode/opencode.db` | ✅ Full token data |
-| Gemini CLI | `~/.gemini/tmp/**/chats/*.jsonl` + live quota scrape | ✅ Token/quota data when present |
-| Codex CLI | `~/.codex/state_5.sqlite` + `/status` scrape | ✅ Token/quota data when present |
-| Hermes | `~/.hermes/state.db` (sessions table) | ✅ Full token + cost data |
-| llama.cpp | `http://127.0.0.1:8080/props` + `/metrics` | ℹ️ Live server state when running |
-| Cursor | `~/.config/Cursor/User/globalStorage/state.vscdb` | ℹ️ Live install/plan state, no local token counters found |
+| Dashboard entry | Source | Data shown |
+|-----------------|--------|------------|
+| Claude Code | `~/.claude/projects/**/*.jsonl` + Anthropic OAuth usage API | Token totals, plan, live 5h/7d quota |
+| OpenCode (Free) | `opencode stats --models --json`, filtered to free model IDs | Free-tier model tokens and provider-reported cost |
+| OpenCode Go | OpenCode stats + `https://opencode.ai/inference/go/v1/usage` (Console OAuth fallback) | Go model tokens, plan, live 5h/week/month usage meters |
+| OpenCode Zen | OpenCode stats, paid `opencode` models | Zen model tokens and provider-reported cost |
+| OpenCode (Other) | OpenCode stats for non-OpenCode providers | Custom/other provider tokens and cost |
+| Gemini CLI | `~/.gemini/tmp/**/chats/*.jsonl` + CLI quota/status scrape | Token totals and quota/plan when available |
+| Codex CLI | `~/.codex/state_5.sqlite` + Codex app-server | Token totals, account plan and live limits |
+| Hermes | `~/.hermes/state.db` sessions | Token totals and reported cost |
+| llama.cpp | Local `/props` and optional `/metrics` endpoints (ports 8028, 9091, 8080, 8081, 8787) | Live model/server state; metrics are process-lifetime counters |
+| Cursor | Cursor `state.vscdb` + Cursor usage API | Plan and request quota; no local token totals |
+| Antigravity | Installed CLI + `~/.gemini/antigravity-cli/log/cli-*.log` | Installation and quota-exhaustion status |
+| GitHub Copilot | GitHub Copilot account usage API | Plan and premium-request quota/reset |
+| DeepSeek | `https://api.deepseek.com/user/balance` | Prepaid wallet balance |
+| ElevenLabs | `https://api.elevenlabs.io/v1/user/subscription` | Plan, monthly character usage and reset |
+| Anthropic API | Anthropic `/v1/messages/count_tokens` credit probe | Whether the API key can make requests; balance is not exposed |
 
 ### Desktop group (remote, over SSH)
 
-Tools on a remote `desktop` host (configured in `~/.ssh/config`) appear under a separate
-**Desktop (ssh)** bar. One SSH probe per refresh (60s cached) detects installed CLIs and reads
-Claude's oauth token; the Claude usage API is then called from the local machine, so the desktop's
-5h/7d quota bars are live. Other detected desktop CLIs are listed without remote token data.
+Tools on a remote `desktop` host configured in `~/.ssh/config` appear under a separate **Desktop (ssh)** bar.
+One SSH probe per refresh (60s cached) detects Claude Code, OpenCode, Codex, Gemini CLI and llama.cpp;
+source-backed aggregate usage is shown where available.
 
 ## Install
 
@@ -31,10 +38,16 @@ cargo install --path .
 
 ```bash
 ai-token-dashboard              # interactive TUI
-ai-token-dashboard --once       # print table and exit
+ai-token-dashboard --once       # print usage table and exit
+ai-token-dashboard --models     # fetch and print current OpenCode model prices/Go limits
 ai-token-dashboard --no-tui     # print on each refresh cycle
 ai-token-dashboard --log-level debug  # verbose logging
 ```
+
+`--models` fetches the public OpenCode Models and OpenCode Go catalogs on demand. It lists current model IDs,
+context/output limits, text and media rates (including conditional rates), and Go monthly usage caps. Token prices
+are per 1M tokens unless the catalog gives a unit such as image or second. This command does not affect normal
+dashboard refreshes.
 
 ## Config
 

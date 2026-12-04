@@ -194,6 +194,10 @@ fn test_mixed_provider_session_attributes_each_response() {
 fn test_new_free_model_suffix_is_not_misclassified_as_paid() {
     assert!(model_is_free("space-bunny-free"));
     assert!(model_is_free("laguna-s-2.1-free"));
+    assert!(model_is_free("deepseek-v4.1-flash-free"));
+    assert!(model_is_free("big-pickle"));
+    assert!(model_is_free("gpt-4-mini")); // historical model ID
+    assert!(!model_is_free("gpt-6.1-sol"));
     assert!(!model_is_free("claude-fable-5"));
 
     let dir = TempDir::new().unwrap();

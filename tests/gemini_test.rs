@@ -98,7 +98,12 @@ async fn gemini_skips_old_files_by_mtime() {
 
     // Set mtime to 2001-01-01
     let old_time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(978307200);
-    filetime::set_file_mtime(&path, old_time.into()).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(old_time))
+        .unwrap();
 
     // Walk files: the old file should be skipped by mtime
     let mut seen = false;

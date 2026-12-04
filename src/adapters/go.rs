@@ -108,7 +108,7 @@ impl Adapter for GoAdapter {
             Err(error) => {
                 let weekly_reset = opencode_shared::next_monday_utc();
                 let renewal = cfg.billing_day.and_then(opencode_shared::next_billing_date);
-                let note = format!("console usage unavailable ({error:#})");
+                let note = format!("Go usage unavailable ({error:#})");
                 (
                     vec![],
                     Some(renewal.map_or(weekly_reset, |r| r.min(weekly_reset))),
@@ -178,6 +178,7 @@ impl Adapter for GoAdapter {
     }
 }
 
+const GO_USAGE_ENDPOINT: &str = "https://opencode.ai/inference/go/v1/usage";
 const GO_STATUS_ENDPOINT: &str = "https://opencode.ai/console/api/go/status";
 const BILLING_STATUS_ENDPOINT: &str = "https://opencode.ai/console/api/billing/status";
 
@@ -221,6 +222,25 @@ struct BillingStatus {
     available_micro_cents: Option<String>,
 }
 
+#[derive(serde::Deserialize)]
+struct UsageResponse {
+    usage: UsageWindows,
+}
+
+#[derive(serde::Deserialize)]
+struct UsageWindows {
+    rolling: Option<UsageWindow>,
+    weekly: Option<UsageWindow>,
+    monthly: Option<UsageWindow>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UsageWindow {
+    percent: f64,
+    resets_at: Option<DateTime<Utc>>,
+}
+
 /// Console amounts are micro-cents: 1 USD = 100 cents = 1e8 micro-cents.
 fn micro_cents_to_usd(raw: &str) -> Option<f64> {
     raw.parse::<f64>().ok().map(|v| v / 1e8)
@@ -230,6 +250,7 @@ impl GoStatus {
     fn plan_name(&self) -> Option<String> {
         match self.product.as_deref()? {
             "go-plus" => Some("Go Plus".to_string()),
+            "go-teams" => Some("Go Teams".to_string()),
             "go" => Some("Go".to_string()),
             other => Some(other.to_string()),
         }
@@ -277,11 +298,23 @@ impl GoStatus {
     }
 }
 
-/// Uses opencode's own console login (integration `opencode`, OAuth); opencode
-/// refreshes that token itself, so an expired one means opencode was idle.
+/// Prefer OpenCode's documented Go usage API. The legacy Console endpoint is
+/// retained as a fallback for OAuth-only accounts.
 async fn fetch_console_status() -> Result<GoStatus> {
+    if let Some(token) = provider_auth::resolve_key(None, "OPENCODE_API_KEY", "opencode-go") {
+        match fetch_go_usage(&token).await {
+            Ok(status) => return Ok(status),
+            Err(error) => {
+                if provider_auth::opencode_credential("opencode", "access").is_none() {
+                    return Err(error);
+                }
+                tracing::debug!("Go usage API failed, trying Console OAuth: {error:#}");
+            }
+        }
+    }
+
     let token = provider_auth::opencode_credential("opencode", "access")
-        .context("no OpenCode Console login in opencode")?;
+        .context("no OpenCode Go API key or Console OAuth login")?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(8))
         .user_agent("ai-token-dashboard")
@@ -301,4 +334,86 @@ async fn fetch_console_status() -> Result<GoStatus> {
         }
     }
     Ok(status)
+}
+
+async fn fetch_go_usage(token: &str) -> Result<GoStatus> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(8))
+        .user_agent("ai-token-dashboard")
+        .build()?;
+    let get = |url: &'static str| client.get(url).bearer_auth(token).send();
+    let resp = get(GO_USAGE_ENDPOINT).await?;
+    if !resp.status().is_success() {
+        anyhow::bail!("Go usage API HTTP {}", resp.status().as_u16());
+    }
+    let mut status = parse_usage_status(resp.json().await.context("parsing Go usage API")?)?;
+    if let Ok(resp) = get(BILLING_STATUS_ENDPOINT).await {
+        if let Ok(billing) = resp.json::<BillingStatus>().await {
+            status.available_usd = billing
+                .available_micro_cents
+                .as_deref()
+                .and_then(micro_cents_to_usd);
+        }
+    }
+    Ok(status)
+}
+
+fn parse_usage_status(body: serde_json::Value) -> Result<GoStatus> {
+    let response: UsageResponse = serde_json::from_value(body)?;
+    Ok(GoStatus {
+        product: None,
+        cancel_at_period_end: false,
+        access: Some(Access {
+            ends_at: None,
+            meters: Meters {
+                five_hour: response.usage.rolling.map(usage_meter),
+                week: response.usage.weekly.map(usage_meter),
+                month: response.usage.monthly.map(usage_meter),
+            },
+        }),
+        available_usd: None,
+    })
+}
+
+fn usage_meter(window: UsageWindow) -> Meter {
+    Meter {
+        resets_at: window.resets_at,
+        limit_micro_cents: "100000000".to_string(),
+        used_micro_cents: (window.percent / 100.0 * 100_000_000.0).to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_usage_status, GoStatus};
+
+    #[test]
+    fn formats_go_teams_plan_name() {
+        let status = GoStatus {
+            product: Some("go-teams".to_string()),
+            cancel_at_period_end: false,
+            access: None,
+            available_usd: None,
+        };
+
+        assert_eq!(status.plan_name().as_deref(), Some("Go Teams"));
+    }
+
+    #[test]
+    fn parses_documented_usage_percent_windows() {
+        let status = parse_usage_status(serde_json::json!({
+            "usage": {
+                "rolling": {"status": "ok", "percent": 30, "resetsAt": "2026-11-21T15:00:00Z"},
+                "weekly": {"status": "rate-limited", "percent": 100, "resetsAt": "2026-11-23T00:00:00Z"},
+                "monthly": {"status": "ok", "percent": 50, "resetsAt": "2026-12-01T00:00:00Z"}
+            }
+        }))
+        .unwrap();
+        let windows = status.windows();
+
+        assert_eq!(windows.len(), 3);
+        assert_eq!(windows[0].utilization, 30.0);
+        assert_eq!(windows[1].utilization, 100.0);
+        assert_eq!(windows[2].utilization, 50.0);
+    }
 }

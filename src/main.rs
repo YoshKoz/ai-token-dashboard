@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 mod adapters;
+mod catalog;
 mod config;
 mod model;
 mod state_cache;
@@ -22,6 +23,10 @@ struct Cli {
     /// Collect once, print table to stdout, and exit
     #[arg(long)]
     once: bool,
+
+    /// Print current OpenCode model prices and Go usage caps, then exit
+    #[arg(long)]
+    models: bool,
 
     /// Print table on each refresh cycle without launching TUI
     #[arg(long)]
@@ -42,7 +47,7 @@ async fn main() -> Result<()> {
 
     tracing_subscriber::fmt()
         .with_writer(move || -> Box<dyn std::io::Write> {
-            if cli.once || cli.no_tui {
+            if cli.once || cli.no_tui || cli.models {
                 Box::new(std::io::stderr())
             } else {
                 Box::new(std::io::sink())
@@ -53,6 +58,12 @@ async fn main() -> Result<()> {
                 .unwrap_or_else(|_| cli.log_level.parse().unwrap_or_default()),
         )
         .init();
+
+    if cli.models {
+        let models = catalog::fetch_model_catalog().await?;
+        print!("{}", catalog::render_model_catalog(&models));
+        return Ok(());
+    }
 
     let mut config = config::load(cli.config.as_deref())?;
     if cli.no_remote {
