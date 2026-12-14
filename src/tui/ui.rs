@@ -172,15 +172,22 @@ fn render_header(f: &mut Frame, area: Rect) {
 }
 
 fn render_table(f: &mut Frame, area: Rect, app: &App, theme: &ColorTheme) {
-    let header_cells = ["Provider", "Quota / usage status", "Tokens/mo", "Cost", "Plan", "Next reset"]
-        .iter()
-        .map(|h| {
-            Cell::from(*h).style(
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-            )
-        });
+    let header_cells = [
+        "Provider",
+        "Quota / usage status",
+        "Tokens/mo",
+        "Cost",
+        "Plan",
+        "Next reset",
+    ]
+    .iter()
+    .map(|h| {
+        Cell::from(*h).style(
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+        )
+    });
     let header = Row::new(header_cells).height(1).bottom_margin(1);
 
     // Local tools come first, then the desktop group. Insert a visual separator bar
@@ -400,7 +407,9 @@ fn build_row(info: &AppInfo, selected: bool, eur_per_usd: f64, theme: &ColorThem
         }
         AppStatus::QuotaExhausted { reset_at, .. } => {
             let reset_cell = match reset_at {
-                Some(reset) => Cell::from(format_reset(Some(reset))).style(Style::default().fg(Color::Red)),
+                Some(reset) => {
+                    Cell::from(format_reset(Some(reset))).style(Style::default().fg(Color::Red))
+                }
                 None => missing("─"),
             };
             Row::new(vec![
@@ -641,12 +650,17 @@ fn detail_lines(app: &App, theme: &ColorTheme) -> Vec<Line<'static>> {
     let dim = Style::default().fg(theme.dim);
     let mut identity = vec![Span::styled(
         i.display_name,
-        Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD),
     )];
     if let Some(v) = &i.version {
         // Some CLIs append their own name, e.g. "2.1.329 (Claude Code)".
         let v = v.split_whitespace().next().unwrap_or(v);
-        identity.push(Span::styled(format!("  v{}", v.trim_start_matches('v')), dim));
+        identity.push(Span::styled(
+            format!("  v{}", v.trim_start_matches('v')),
+            dim,
+        ));
     }
     if let Some(p) = &i.binary_path {
         identity.push(Span::styled(format!("  {p}"), dim));
@@ -673,7 +687,10 @@ fn detail_lines(app: &App, theme: &ColorTheme) -> Vec<Line<'static>> {
         let white = Style::default().fg(Color::White);
         let mut tokens = vec![];
         if let Some(t) = today {
-            tokens.push(Span::styled(format!("Today {} tokens", group_digits(t.total())), white));
+            tokens.push(Span::styled(
+                format!("Today {} tokens", group_digits(t.total())),
+                white,
+            ));
         }
         if let Some(m) = month {
             let sep = if tokens.is_empty() { "" } else { "  ·  " };
@@ -684,7 +701,10 @@ fn detail_lines(app: &App, theme: &ColorTheme) -> Vec<Line<'static>> {
         }
         match confidence {
             Confidence::Low | Confidence::Unknown if !tokens.is_empty() => {
-                tokens.push(Span::styled("  ~approx", Style::default().fg(Color::Yellow)));
+                tokens.push(Span::styled(
+                    "  ~approx",
+                    Style::default().fg(Color::Yellow),
+                ));
             }
             Confidence::Medium if !tokens.is_empty() => {
                 tokens.push(Span::styled("  ~est", dim));

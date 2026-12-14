@@ -95,7 +95,8 @@ impl Adapter for CopilotAdapter {
                 cfg,
                 None,
                 vec![],
-                "no Copilot credential (log in with `gh auth login` or configure OpenCode)".to_string(),
+                "no Copilot credential (log in with `gh auth login` or configure OpenCode)"
+                    .to_string(),
                 "credential store".to_string(),
             ));
         };
@@ -146,13 +147,7 @@ impl Adapter for CopilotAdapter {
             _ => user.copilot_plan.clone(),
         };
 
-        Ok(info(
-            cfg,
-            plan,
-            windows,
-            message,
-            USER_ENDPOINT.to_string(),
-        ))
+        Ok(info(cfg, plan, windows, message, USER_ENDPOINT.to_string()))
     }
 }
 

@@ -429,7 +429,11 @@ fn write_file_cache(
     match serde_json::to_string(&entry) {
         Ok(json) => {
             if let Err(e) = std::fs::write(&path, json) {
-                tracing::debug!("claude util cache write to {} failed: {}", path.display(), e);
+                tracing::debug!(
+                    "claude util cache write to {} failed: {}",
+                    path.display(),
+                    e
+                );
             }
         }
         Err(e) => tracing::debug!("claude util cache serialize failed: {}", e),
@@ -735,8 +739,7 @@ async fn parse_jsonl_file(
             .get(&key)
             .map(|previous| {
                 ts > previous.timestamp
-                    || (ts == previous.timestamp
-                        && record.usage.total() >= previous.usage.total())
+                    || (ts == previous.timestamp && record.usage.total() >= previous.usage.total())
             })
             .unwrap_or(true);
         if replace {

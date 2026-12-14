@@ -353,8 +353,14 @@ async fn app_server_status() -> Result<(
         .kill_on_drop(true)
         .spawn()
         .context("spawning codex app-server")?;
-    let mut stdin = child.stdin.take().context("codex app-server has no stdin")?;
-    let stdout = child.stdout.take().context("codex app-server has no stdout")?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .context("codex app-server has no stdin")?;
+    let stdout = child
+        .stdout
+        .take()
+        .context("codex app-server has no stdout")?;
     let mut lines = BufReader::new(stdout).lines();
 
     let exchange = async {
@@ -564,7 +570,11 @@ fn write_status_file_cache(
     match serde_json::to_string(&entry) {
         Ok(json) => {
             if let Err(e) = std::fs::write(&path, json) {
-                tracing::debug!("codex status cache write to {} failed: {}", path.display(), e);
+                tracing::debug!(
+                    "codex status cache write to {} failed: {}",
+                    path.display(),
+                    e
+                );
             }
         }
         Err(e) => tracing::debug!("codex status cache serialize failed: {}", e),

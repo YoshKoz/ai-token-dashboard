@@ -189,7 +189,10 @@ fn query_stats(
                 // Copilot usage draws on the subscription's credits; the list-price
                 // estimate opencode attaches is not money spent.
                 if provider == "github-copilot" {
-                    total.add(&TokenBreakdown { cost_usd: 0.0, ..tokens.clone() });
+                    total.add(&TokenBreakdown {
+                        cost_usd: 0.0,
+                        ..tokens.clone()
+                    });
                 } else {
                     total.add(tokens);
                 }
@@ -326,7 +329,11 @@ pub fn next_billing_date(day: u32) -> Option<DateTime<Utc>> {
         if candidate > now {
             return Some(candidate.with_timezone(&Utc));
         }
-        (year, month) = if month == 12 { (year + 1, 1) } else { (year, month + 1) };
+        (year, month) = if month == 12 {
+            (year + 1, 1)
+        } else {
+            (year, month + 1)
+        };
     }
     None
 }
